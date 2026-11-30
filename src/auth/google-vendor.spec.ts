@@ -1,7 +1,31 @@
 import { AuthService } from './auth.service';
+import { AuthController } from './auth.controller';
 import { GoogleLoginGuard } from './guards/google-login.guard';
 import { JwtService } from '@nestjs/jwt';
 import { AuthGuard } from '@nestjs/passport';
+
+describe('Google production return address', () => {
+  it('returns successful sign-in to the official domain with tokens in the fragment', async () => {
+    const original = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://event-marketplace-web-woad.vercel.app';
+    try {
+      const service = {
+        generateTokens: jest.fn().mockResolvedValue({ accessToken: 'test-access', refreshToken: 'test-refresh' }),
+      } as unknown as AuthService;
+      const redirect = jest.fn();
+      await new AuthController(service).googleAuthRedirect(
+        { user: { id: 'test-vendor', email: 'vendor@example.com', role: { name: 'VENDOR' } } },
+        { redirect },
+      );
+      expect(redirect).toHaveBeenCalledWith(
+        'https://nakathata.lk/auth/callback#accessToken=test-access&refreshToken=test-refresh',
+      );
+    } finally {
+      if (original === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = original;
+    }
+  });
+});
 
 const profile = {
   googleId: 'google-123',

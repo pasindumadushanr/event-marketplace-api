@@ -6,9 +6,12 @@ export function frontendUrl() {
     const url = new URL(process.env.FRONTEND_URL || canonical);
     if (!['http:', 'https:'].includes(url.protocol)) return canonical;
     if (
-      ['luxeevents.fun', 'www.luxeevents.fun', 'www.nakathata.lk'].includes(
-        url.hostname,
-      )
+      [
+        'luxeevents.fun',
+        'www.luxeevents.fun',
+        'www.nakathata.lk',
+        'event-marketplace-web-woad.vercel.app',
+      ].includes(url.hostname)
     )
       return canonical;
     return url.origin;

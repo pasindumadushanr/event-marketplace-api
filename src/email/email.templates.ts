@@ -1,3 +1,5 @@
+import { frontendUrl } from '../frontend-url';
+
 const escapeHtml = (value: string) =>
   value.replace(
     /[&<>"']/g,
@@ -58,7 +60,7 @@ export const EmailTemplates = {
       <p style="color: #475569; line-height: 1.6;">Your vendor application for Nakathata.lk has been approved by our administrative team.</p>
       <p style="color: #475569; line-height: 1.6;">You can now log in to your Vendor Dashboard to create packages, manage bookings, and grow your business.</p>
       <div style="margin-top: 30px;">
-        <a href="https://event-marketplace-web-woad.vercel.app/vendor" style="background-color: #D4AF37; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold;">Go to Dashboard</a>
+        <a href="${escapeHtml(frontendUrl())}/vendor" style="background-color: #D4AF37; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold;">Go to Dashboard</a>
       </div>
       <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 30px 0;" />
       <p style="color: #94a3b8; font-size: 12px;">Welcome to the Nakathata.lk Marketplace.</p>
@@ -128,7 +130,7 @@ export const EmailTemplates = {
         <p style="color: #475569; margin: 0;">"${messagePreview}"</p>
       </div>
       <div style="margin-top: 30px;">
-        <a href="https://event-marketplace-web-woad.vercel.app/vendor/messages" style="background-color: #D4AF37; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold;">Reply Now</a>
+        <a href="${escapeHtml(frontendUrl())}/vendor/messages" style="background-color: #D4AF37; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold;">Reply Now</a>
       </div>
       <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 30px 0;" />
       <p style="color: #94a3b8; font-size: 12px;">To stop receiving these emails, update your email notification settings in your Vendor Dashboard.</p>
