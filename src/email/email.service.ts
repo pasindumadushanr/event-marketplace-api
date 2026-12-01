@@ -77,10 +77,11 @@ export class EmailService {
     business: string,
     action: string,
     message: string,
+    isPublished = false,
   ) {
     const siteUrl = frontendUrl();
     const titles = {
-      APPROVED: 'Your vendor application is approved',
+      APPROVED: isPublished ? 'Your vendor profile is approved and live' : 'Your vendor profile is approved',
       REJECTED: 'Update on your vendor application',
       INFORMATION_REQUESTED: 'More information needed for your application',
     };
@@ -93,6 +94,7 @@ export class EmailService {
         action,
         message,
         `${siteUrl}/vendor`,
+        isPublished,
       ),
     );
   }

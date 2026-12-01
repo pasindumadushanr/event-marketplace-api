@@ -23,12 +23,13 @@ export const EmailTemplates = {
     action: string,
     message: string,
     dashboardUrl: string,
+    isPublished = false,
   ) => `
     <div style="font-family:sans-serif;max-width:600px;margin:auto;padding:24px">
-      <h2>Nakathata.lk application update</h2><p>Hi ${escapeHtml(name)},</p><p>Your application for <strong>${escapeHtml(business)}</strong> ${action === 'APPROVED' ? 'has been approved.' : action === 'REJECTED' ? 'was not approved at this time.' : 'needs more information before we can finish the review.'}</p>
+      <h2>${action === 'APPROVED' ? 'Your vendor profile is approved' : 'Nakathata.lk application update'}</h2><p>Hi ${escapeHtml(name)},</p><p>Your ${action === 'APPROVED' ? 'profile' : 'application'} for <strong>${escapeHtml(business)}</strong> ${action === 'APPROVED' ? 'has been approved.' : action === 'REJECTED' ? 'was not approved at this time.' : 'needs more information before we can finish the review.'}</p>
       ${message ? `<p style="white-space:pre-wrap;background:#f8fafc;padding:16px">${escapeHtml(message)}</p>` : ''}
-      <p>${action === 'APPROVED' ? 'Your profile stays private until you publish it from your dashboard.' : 'Open your dashboard to update your profile, attach any requested documents, and submit it for review again.'}</p>
-      <a href="${escapeHtml(dashboardUrl)}">Open vendor dashboard</a><p>Nakathata.lk review team</p>
+      <p>${action === 'APPROVED' ? (isPublished ? 'Your page is now live on Nakathata.lk. Customers can find it, and you don’t need to publish it yourself.' : 'Open My Business Page to check your page’s visibility.') : 'Open your dashboard to update your profile, attach any requested documents, and submit it for review again.'}</p>
+      <p><a href="${escapeHtml(dashboardUrl)}" style="display:inline-block;background:#183e38;color:#ffffff;border-radius:8px;padding:12px 18px;text-decoration:none;font-weight:bold">${action === 'APPROVED' ? 'Open My Business Page' : 'Open vendor dashboard'}</a></p><p>Nakathata.lk review team</p>
     </div>`,
   getContactConfirmationTemplate: (name: string) => `
     <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">

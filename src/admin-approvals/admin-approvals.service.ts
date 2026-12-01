@@ -1,4 +1,4 @@
-import { profileReviewDigest, reviewRelations } from '../vendor-business/profile-review';
+import { profileIsComplete, profileReviewDigest, reviewRelations } from '../vendor-business/profile-review';
 import {
   BadRequestException,
   Injectable,
@@ -336,7 +336,7 @@ export class AdminApprovalsService {
         where: { id },
         include: {
           ...reviewRelations,
-          vendor: { select: { status: true } },
+          vendor: { select: { status: true, emailVerified: true } },
         },
       });
       if (!business) throw new NotFoundException('Application not found');
@@ -344,23 +344,26 @@ export class AdminApprovalsService {
         throw new ConflictException(
           'This application has changed. Reload it before reviewing.',
         );
-      if (status === 'APPROVED' && business.vendor?.status !== 'ACTIVE')
-        throw new BadRequestException(
-          'The vendor account must be active before approval',
-        );
-      const digest = (business.profileSettings as any)?.profileReviewDigest;
-      if (status === 'APPROVED' && digest && submittedAt !== business.submittedAt.toISOString())
-        throw new ConflictException('Reload the latest profile submission before approving it.');
-      if (status === 'APPROVED' && digest && digest !== profileReviewDigest(business))
-        throw new ConflictException('The profile changed after submission. Ask the vendor to resubmit it.');
+      if (status === 'APPROVED') {
+        if (business.vendor?.status !== 'ACTIVE' || !business.vendor.emailVerified)
+          throw new BadRequestException('The vendor account must be active and its email verified before publication.');
+        if (!profileIsComplete(business))
+          throw new BadRequestException('Required profile details are missing. Request changes before publishing.');
+        const digest = (business.profileSettings as any)?.profileReviewDigest;
+        if (!digest)
+          throw new ConflictException('Ask the vendor to submit their current profile for review before publishing.');
+        if (submittedAt !== business.submittedAt.toISOString())
+          throw new ConflictException('Reload the latest profile submission before approving it.');
+        if (digest !== profileReviewDigest(business))
+          throw new ConflictException('The profile changed after submission. Ask the vendor to resubmit it.');
+      }
       const changed = await tx.business.updateMany({
         where: { id, vendorStatus: business.vendorStatus, updatedAt: business.updatedAt },
         data: {
           vendorStatus: status,
           rejectionReason: status === 'REJECTED' ? message : null,
           informationRequest: status === 'NEEDS_INFO' ? message : null,
-          // Approval is not publication. Rejected/requested applications cannot remain public.
-          status: 'INACTIVE',
+          status: status === 'APPROVED' ? 'ACTIVE' : 'INACTIVE',
         },
       });
       if (changed.count !== 1)
@@ -388,7 +391,9 @@ export class AdminApprovalsService {
         id,
         status === 'NEEDS_INFO'
           ? 'Additional application information requested'
-          : `Vendor application ${status.toLowerCase()}`,
+          : status === 'APPROVED'
+            ? 'Vendor profile approved and published'
+            : 'Vendor application rejected',
       );
       return review;
     }, { isolationLevel: 'Serializable' });
@@ -462,6 +467,7 @@ export class AdminApprovalsService {
         select: {
           name: true,
           vendorStatus: true,
+          status: true,
           vendor: { select: { email: true, firstName: true } },
         },
       });
@@ -516,6 +522,7 @@ export class AdminApprovalsService {
         business.name,
         event.action,
         event.message || '',
+        business.status === 'ACTIVE',
       );
       await this.prisma.applicationReviewEvent.update({
         where: { id: eventId },

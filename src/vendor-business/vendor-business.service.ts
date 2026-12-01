@@ -331,6 +331,7 @@ export class VendorBusinessService {
       where: { vendorId },
       select: {
         vendorStatus: true,
+        status: true,
         rejectionReason: true,
         informationRequest: true,
         submittedAt: true,
@@ -357,8 +358,8 @@ export class VendorBusinessService {
       where: { vendorId }, include: reviewRelations,
     });
     const digest = (business?.profileSettings as any)?.profileReviewDigest;
-    return !!business && business.status !== 'ACTIVE' && !!digest &&
-      digest !== profileReviewDigest(business);
+    return !!business && business.status !== 'ACTIVE' &&
+      (digest ? digest !== profileReviewDigest(business) : status === 'UNDER_REVIEW');
   }
 
   async updateMyBusiness(vendorId: string, data: any) {

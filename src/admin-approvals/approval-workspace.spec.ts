@@ -4,6 +4,7 @@ import { AdminApprovalsController } from './admin-approvals.controller';
 import { applicationQuery } from './application-query';
 import { EmailService } from '../email/email.service';
 import { VendorBusinessService } from '../vendor-business/vendor-business.service';
+import { profileReviewDigest } from '../vendor-business/profile-review';
 
 const actor = {
   id: 'reviewer',
@@ -25,13 +26,21 @@ function fixture() {
     categoryId: 'child',
     email: 'business@example.com',
     phone: '0771234567',
+    description: 'Wedding photography and films',
+    logo: 'https://example.com/logo.jpg',
+    coverImage: 'https://example.com/cover.jpg',
+    address: '100 Main Street',
+    city: 'Colombo',
+    profileSettings: { policies: { bookingPolicy: 'Contact us for availability' } },
     submittedAt: new Date(Date.now() - 5 * 86400000),
     vendor: {
       status: 'ACTIVE',
+      emailVerified: true,
       email: 'vendor@example.com',
       firstName: '<Vendor>',
     },
   };
+  business.profileSettings.profileReviewDigest = profileReviewDigest(business);
   const events: any[] = [];
   const db: any = {
     businessCategory: { findMany: jest.fn().mockResolvedValue(categories) },
@@ -204,29 +213,64 @@ describe('Approval filters and queue', () => {
   });
 });
 describe('Review decisions, privacy and notifications', () => {
-  it('approves without publishing or awarding verification and emails correct publishing instructions', async () => {
+  it('approves and publishes together without awarding a verification badge, then emails the vendor', async () => {
     const { service, db, business, provider } = fixture();
-    business.status = 'ACTIVE';
-    const result = await service.approveApplication('b', actor);
+    const result = await service.approveApplication('b', actor, business.submittedAt.toISOString());
     expect(result.notification).toBe('SENT');
     expect(business.vendorStatus).toBe('APPROVED');
-    expect(business.status).toBe('INACTIVE');
+    expect(business.status).toBe('ACTIVE');
+    expect(db.business.updateMany.mock.calls[0][0].data).toMatchObject({
+      vendorStatus: 'APPROVED',
+      status: 'ACTIVE',
+    });
     expect(db.business.updateMany.mock.calls[0][0].data).not.toHaveProperty(
       'isVerified',
     );
     expect(provider.sendMail.mock.calls[0][0]).toMatchObject({
       to: 'vendor@example.com',
+      subject: 'Your vendor profile is approved and live - Nakathata.lk',
     });
     expect(provider.sendMail.mock.calls[0][0].html).toContain(
-      'Your profile stays private until you publish it',
+      'Your page is now live on Nakathata.lk.',
     );
+    expect(provider.sendMail.mock.calls[0][0].html).toContain(
+      'you don’t need to publish it yourself',
+    );
+    expect(provider.sendMail.mock.calls[0][0].html).toContain(
+      '/vendor"',
+    );
+  });
+  it('keeps the page live when email fails, and does not falsely announce a hidden page on retry', async () => {
+    const { service, business, provider } = fixture();
+    provider.sendMail.mockResolvedValueOnce(false);
+    const result = await service.approveApplication('b', actor, business.submittedAt.toISOString());
+    expect(result.notification).toBe('FAILED');
+    expect(business.status).toBe('ACTIVE');
+    business.status = 'INACTIVE';
+    await expect(service.retryNotification('b', result.eventId, actor)).resolves.toMatchObject({ notification: 'SENT' });
+    expect(provider.sendMail.mock.calls[1][0].html).not.toContain('Your page is now live');
+    expect(business.status).toBe('INACTIVE');
+  });
+  it.each([
+    ['missing required details', (business) => { business.logo = ''; }, 400],
+    ['unverified email', (business) => { business.vendor.emailVerified = false; }, 400],
+    ['missing review snapshot', (business) => { delete business.profileSettings.profileReviewDigest; }, 409],
+    ['outdated review timestamp', (business) => { business.submittedAt = new Date(); }, 409],
+  ])('keeps a profile private with %s', async (_issue, change, status) => {
+    const { service, db, business, provider } = fixture();
+    const submittedAt = business.submittedAt.toISOString();
+    change(business);
+    await expect(service.approveApplication('b', actor, submittedAt)).rejects.toMatchObject({ status });
+    expect(business.status).toBe('INACTIVE');
+    expect(db.business.updateMany).not.toHaveBeenCalled();
+    expect(provider.sendMail).not.toHaveBeenCalled();
   });
   it('does not let an administrator approve a draft or a stale submission', async () => {
     const { service, business, db } = fixture();
     business.vendorStatus = 'PENDING';
     await expect(service.approveApplication('b', actor)).rejects.toMatchObject({ status: 409 });
     business.vendorStatus = 'UNDER_REVIEW';
-    Object.assign(business, { profileSettings: { profileReviewDigest: 'stale' } });
+    business.description = 'Edited after submission';
     await expect(service.approveApplication('b', actor, business.submittedAt.toISOString()))
       .rejects.toMatchObject({ status: 409 });
     expect(db.business.updateMany).not.toHaveBeenCalled();
@@ -317,11 +361,12 @@ describe('Review decisions, privacy and notifications', () => {
     expect(provider.sendMail).toHaveBeenCalledTimes(1);
   });
   it('detects another reviewer’s concurrent decision and sends no notification', async () => {
-    const { service, db, provider } = fixture();
+    const { service, db, business, provider } = fixture();
     db.business.updateMany.mockResolvedValue({ count: 0 });
-    await expect(service.approveApplication('b', actor)).rejects.toMatchObject({
+    await expect(service.approveApplication('b', actor, business.submittedAt.toISOString())).rejects.toMatchObject({
       status: 409,
     });
+    expect(db.business.updateMany).toHaveBeenCalled();
     expect(db.applicationReviewEvent.create).not.toHaveBeenCalled();
     expect(provider.sendMail).not.toHaveBeenCalled();
   });

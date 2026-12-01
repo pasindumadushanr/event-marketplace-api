@@ -111,23 +111,39 @@ describe('VendorBusinessService', () => {
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'ACTIVE' } }));
   });
 
-  it('reads approval separately from public visibility', async () => {
+  it('returns actual public visibility with the current approval status', async () => {
     findUnique.mockResolvedValue({ emailVerified: true });
     findFirst.mockResolvedValue({
       vendorStatus: 'APPROVED',
+      status: 'ACTIVE',
       rejectionReason: null,
     });
     await expect(service.getOnboardingStatus('vendor-1')).resolves.toEqual({
       vendorStatus: 'APPROVED',
+      status: 'ACTIVE',
       rejectionReason: null,
       emailVerified: true,
       reviewStale: false,
     });
     expect(findFirst.mock.calls[0][0].select).toEqual({
       vendorStatus: true,
+      status: true,
       rejectionReason: true,
       informationRequest: true,
       submittedAt: true,
+    });
+  });
+
+  it('prompts a vendor to resubmit an older review without a snapshot', async () => {
+    findUnique.mockResolvedValue({ emailVerified: true });
+    findFirst.mockResolvedValue({
+      vendorStatus: 'UNDER_REVIEW',
+      status: 'INACTIVE',
+      profileSettings: {},
+    });
+    await expect(service.getOnboardingStatus('vendor-1')).resolves.toMatchObject({
+      status: 'INACTIVE',
+      reviewStale: true,
     });
   });
 });
