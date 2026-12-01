@@ -28,13 +28,16 @@ describe('Nearby discovery within 50 km', () => {
   });
   const findMany = jest.fn<Promise<unknown[]>, [Prisma.BusinessFindManyArgs]>();
   const count = jest.fn();
+  const categories = jest.fn();
   const service = new DiscoveryService({
     business: { findMany, count },
+    businessCategory: { findMany: categories },
   } as unknown as PrismaService);
   const query = () => findMany.mock.calls[0][0];
   beforeEach(() => {
     jest.resetAllMocks();
     count.mockResolvedValue(99);
+    categories.mockResolvedValue([]);
   });
 
   it('validates coordinates, including zero and invalid legacy values', () => {
@@ -101,7 +104,7 @@ describe('Nearby discovery within 50 km', () => {
       true,
     )) as SearchResult;
     expect(result.data.map((v) => v.id)).toEqual(['b', 'a']);
-    expect(query().where?.OR).toHaveLength(2);
+    expect(query().where?.OR).toHaveLength(3);
   });
 
   it('rejects invalid nearby origins and distance sorting without location', async () => {

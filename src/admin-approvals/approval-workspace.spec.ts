@@ -92,6 +92,13 @@ function fixture() {
       ),
       updateMany: jest.fn(async ({ where, data }: any) => {
         const event = events.find((e) => e.id === where.id);
+        if (where.notificationAttemptAt instanceof Date) {
+          if (event?.notificationStatus !== where.notificationStatus ||
+              event.notificationAttemptAt !== where.notificationAttemptAt)
+            return { count: 0 };
+          Object.assign(event, data);
+          return { count: 1 };
+        }
         if (
           !event ||
           event.notificationStatus === 'SENT' ||
@@ -213,6 +220,38 @@ describe('Approval filters and queue', () => {
   });
 });
 describe('Review decisions, privacy and notifications', () => {
+  it('retries a failed submission email to admin without changing the profile or sending twice', async () => {
+    const { service, business, events, provider, db } = fixture();
+    events.push({
+      id: 'submitted',
+      businessId: business.id,
+      action: 'SUBMITTED',
+      actorName: 'Vendor',
+      notificationStatus: 'FAILED',
+    });
+    await expect(service.retryNotification('b', 'submitted', actor))
+      .resolves.toEqual({ notification: 'SENT' });
+    expect(business).toMatchObject({ vendorStatus: 'UNDER_REVIEW', status: 'INACTIVE' });
+    expect(db.business.updateMany).not.toHaveBeenCalled();
+    expect(provider.sendMail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'admineventmarketplace@gmail.com',
+      subject: 'New Vendor Application Submitted - Nakathata.lk',
+    }));
+    await expect(service.retryNotification('b', 'submitted', actor))
+      .rejects.toMatchObject({ status: 409 });
+    expect(provider.sendMail).toHaveBeenCalledTimes(1);
+  });
+  it('does not resend a submission email once the application has been reviewed', async () => {
+    const { service, business, events, provider } = fixture();
+    business.vendorStatus = 'APPROVED';
+    events.push({
+      id: 'submitted', businessId: business.id,
+      action: 'SUBMITTED', notificationStatus: 'FAILED',
+    });
+    await expect(service.retryNotification('b', 'submitted', actor))
+      .resolves.toEqual({ notification: 'SUPERSEDED' });
+    expect(provider.sendMail).not.toHaveBeenCalled();
+  });
   it('approves and publishes together without awarding a verification badge, then emails the vendor', async () => {
     const { service, db, business, provider } = fixture();
     const result = await service.approveApplication('b', actor, business.submittedAt.toISOString());

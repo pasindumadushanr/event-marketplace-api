@@ -6,20 +6,46 @@ describe('Discovery category search', () => {
   const nodes = [
     {
       id: 'r',
+      name: 'Wedding Cars & Transport',
       slug: 'wedding-cars-transport',
       parentId: null,
       status: 'ACTIVE',
     },
-    { id: 'c', slug: 'wedding-cars', parentId: 'r', status: 'ACTIVE' },
-    { id: 's', slug: 'vintage-classic-cars', parentId: 'c', status: 'ACTIVE' },
-    { id: 'hidden', slug: 'hidden', parentId: 'r', status: 'INACTIVE' },
-    { id: 'cake', slug: 'wedding-cakes', parentId: null, status: 'ACTIVE' },
+    { id: 'c', name: 'Wedding Cars', slug: 'wedding-cars', parentId: 'r', status: 'ACTIVE' },
+    { id: 's', name: 'Vintage & Classic Cars', slug: 'vintage-classic-cars', parentId: 'c', status: 'ACTIVE' },
+    { id: 'hidden', name: 'Hidden Transport', slug: 'hidden', parentId: 'r', status: 'INACTIVE' },
+    { id: 'cake', name: 'Wedding Cakes', slug: 'wedding-cakes', parentId: null, status: 'ACTIVE' },
   ];
   const service = new DiscoveryService({
     businessCategory: { findMany: jest.fn().mockResolvedValue(nodes) },
     business: { findMany, count: jest.fn().mockResolvedValue(0) },
   } as unknown as PrismaService);
   beforeEach(() => jest.clearAllMocks());
+  it('matches typed keywords against names, descriptions, active listings and selected categories', async () => {
+    await service.search({ q: '  TrAnSpOrT  ', city: 'Colombo' });
+    const contains = { contains: 'TrAnSpOrT', mode: 'insensitive' };
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      status: 'ACTIVE',
+      vendorStatus: 'APPROVED',
+      city: { equals: 'Colombo', mode: 'insensitive' },
+      OR: [
+        { name: contains },
+        { description: contains },
+        { packages: { some: { status: 'ACTIVE', name: contains } } },
+        { OR: [
+          { categoryId: { in: ['r', 'c', 's'] } },
+          ...['r', 'c', 's'].map((id) => ({
+            profileSettings: { path: ['categoryIds'], array_contains: [id] },
+          })),
+        ] },
+      ],
+    });
+  });
+  it('ignores whitespace-only keywords and rejects oversized keywords', async () => {
+    await service.search({ q: '   ' });
+    expect(findMany.mock.calls[0][0].where).not.toHaveProperty('OR');
+    await expect(service.search({ q: 'a'.repeat(121) })).rejects.toMatchObject({ status: 400 });
+  });
   it('searches main category and descendants by slug', async () => {
     await service.search({ categorySlug: 'wedding-cars-transport' });
     expect(

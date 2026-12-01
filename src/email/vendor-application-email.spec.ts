@@ -5,9 +5,9 @@ import { VendorBusinessService } from '../vendor-business/vendor-business.servic
 describe('Vendor application admin email', () => {
   const db: any = {
     businessCategory: { findMany: jest.fn() },
-    business: { findFirst: jest.fn(), create: jest.fn() },
+    business: { findFirst: jest.fn(), findUnique: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),
-    applicationReviewEvent: { create: jest.fn() },
+    applicationReviewEvent: { create: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     user: { findUnique: jest.fn() },
   };
   const provider = { sendMail: jest.fn() };
@@ -46,6 +46,17 @@ describe('Vendor application admin email', () => {
     db.business.findFirst.mockResolvedValue(null);
     db.business.create.mockResolvedValue(application);
     db.business.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    db.business.findUnique.mockResolvedValue({
+      ...application,
+      vendorStatus: 'UNDER_REVIEW',
+      category: { name: 'Wedding Photographers' },
+    });
+    db.applicationReviewEvent.create.mockImplementation(async ({ data }) => {
+      const event = { id: 'event-1', ...data };
+      db.applicationReviewEvent.findFirst.mockResolvedValue(event);
+      return event;
+    });
+    db.applicationReviewEvent.updateMany.mockResolvedValue({ count: 1 });
     db.$transaction.mockImplementation((run) => run(db));
     db.user.findUnique.mockResolvedValue({
       emailVerified: true,
@@ -89,6 +100,12 @@ describe('Vendor application admin email', () => {
       expect(sent.html).toContain(text);
     expect(db.business.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
       provider.sendMail.mock.invocationCallOrder[0],
+    );
+    expect(db.applicationReviewEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ action: 'SUBMITTED', notificationStatus: 'PENDING' }),
+    });
+    expect(db.applicationReviewEvent.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: { notificationStatus: 'SENT' } }),
     );
     expect(db.business.create).toHaveBeenCalledWith({
       data: {
@@ -145,22 +162,27 @@ describe('Vendor application admin email', () => {
         expect.stringContaining('admin email delivery failed'),
       );
       expect(db.business.updateMany).toHaveBeenCalledTimes(1);
+      expect(db.applicationReviewEvent.updateMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ data: { notificationStatus: 'FAILED' } }),
+      );
     },
   );
-  it('still returns the saved application if fetching the vendor name fails', async () => {
+  it('still returns the saved application if notification metadata cannot load', async () => {
     db.business.findFirst.mockResolvedValue(application);
-    db.user.findUnique.mockResolvedValueOnce({ emailVerified: true })
-      .mockRejectedValueOnce(new Error('Lookup unavailable'));
+    db.business.findUnique.mockRejectedValueOnce(new Error('Lookup unavailable'));
     await expect(
       service.submitProfileReview('vendor-1'),
     ).resolves.toMatchObject({ vendorStatus: 'UNDER_REVIEW' });
     expect(Logger.prototype.warn).toHaveBeenCalledWith(
       expect.stringContaining('admin notification failed'),
     );
+    expect(db.applicationReviewEvent.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: { notificationStatus: 'FAILED' } }),
+    );
   });
-  it('sends even when the optional notification recipient name lookup is empty', async () => {
+  it('sends even when the vendor has no saved name', async () => {
     db.business.findFirst.mockResolvedValue(application);
-    db.user.findUnique.mockResolvedValueOnce({ emailVerified: true }).mockResolvedValue(null);
+    db.user.findUnique.mockResolvedValueOnce({ emailVerified: true });
     await service.submitProfileReview('vendor-1');
     expect(provider.sendMail).toHaveBeenCalledTimes(1);
     expect(provider.sendMail.mock.calls[0][0].to).toBe(

@@ -13,6 +13,7 @@ import { mergeProfileSettings } from './profile-settings';
 import { coordinates } from '../discovery/geo';
 import { validatePublicContact } from './public-contact';
 import { profileIsComplete, profileReviewDigest, reviewRelations } from './profile-review';
+import { deliverSubmissionNotification } from './submission-notification';
 import {
   businessCategoryIds,
   displayedBusinessCategories,
@@ -230,7 +231,7 @@ export class VendorBusinessService {
     });
     if (!vendor?.emailVerified)
       throw new ForbiddenException('Verify your email before submitting your profile');
-    const business = await this.prisma.$transaction(async (tx) => {
+    const event = await this.prisma.$transaction(async (tx) => {
       const current = await tx.business.findFirst({
         where: { vendorId }, include: reviewRelations,
       });
@@ -253,62 +254,17 @@ export class VendorBusinessService {
       });
       if (changed.count !== 1)
         throw new ConflictException('Your profile changed. Reload and try again.');
-      await tx.applicationReviewEvent.create({
+      return tx.applicationReviewEvent.create({
         data: {
           businessId: current.id, actorId: vendorId,
           actorName: [vendor.firstName, vendor.lastName].filter(Boolean).join(' ') || 'Vendor',
           action: 'SUBMITTED',
+          notificationStatus: 'PENDING',
         },
       });
-      return current;
     }, { isolationLevel: 'Serializable' });
-    try {
-      await this.notifyApplication(vendorId, business, (await readCategories(this.prisma)).rows);
-    } catch {
-      this.logger.warn('Profile saved for review, but admin notification could not be sent');
-    }
+    await deliverSubmissionNotification(this.prisma, this.emailService, event.businessId, event.id);
     return { vendorStatus: 'UNDER_REVIEW', reviewStale: false };
-  }
-
-  private async notifyApplication(
-    vendorId: string,
-    business: any,
-    categories: any[],
-  ) {
-    // Notify only after the application is saved. Email failures must never
-    // report a saved application as failed or encourage duplicate submissions.
-    try {
-      const vendorUser = await (this.prisma as any).user.findUnique({
-        where: { id: vendorId },
-        select: { firstName: true, lastName: true },
-      });
-      const sent = await this.emailService.sendNewVendorApplicationNotification(
-        'admineventmarketplace@gmail.com',
-        [vendorUser?.firstName, vendorUser?.lastName]
-          .filter(Boolean)
-          .join(' ') || 'Vendor',
-        business.name,
-        {
-          applicationId: business.id,
-          category:
-            categories.find((category) => category.id === business.categoryId)
-              ?.name || 'Not provided',
-          location:
-            [business.city, business.district].filter(Boolean).join(', ') ||
-            'Not provided',
-          email: business.email || 'Not provided',
-          phone: business.phone || 'Not provided',
-        },
-      );
-      if (!sent)
-        this.logger.warn(
-          `Application ${business.id} saved, but admin email delivery failed. Review it in Vendor Approvals.`,
-        );
-    } catch (error: any) {
-      this.logger.warn(
-        `Application ${business.id} saved, but admin notification failed. Review it in Vendor Approvals.`,
-      );
-    }
   }
 
   async resubmitOnboarding(vendorId: string, data: any) {

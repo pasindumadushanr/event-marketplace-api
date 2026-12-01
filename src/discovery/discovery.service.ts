@@ -83,6 +83,10 @@ export class DiscoveryService {
       limit = 12,
     } = query;
 
+    if (q !== undefined && (typeof q !== 'string' || q.trim().length > 120))
+      throw new BadRequestException('Use a keyword of up to 120 characters');
+    const keyword = typeof q === 'string' ? q.trim() : '';
+
     const skip = (Number(page) - 1) * Number(limit);
     const take = Number(limit);
     if (
@@ -130,19 +134,33 @@ export class DiscoveryService {
       // }
     };
 
-    if (q) {
+    const catalog = keyword || categoryId || categorySlug
+      ? await readCategories(this.prisma)
+      : undefined;
+    let categoryNodes = catalog?.rows;
+
+    if (keyword) {
+      const contains = { contains: keyword, mode: 'insensitive' as const };
       where.OR = [
-        { name: { contains: String(q), mode: 'insensitive' } },
-        { description: { contains: String(q), mode: 'insensitive' } },
+        { name: contains },
+        { description: contains },
+        { packages: { some: { status: 'ACTIVE', name: contains } } },
       ];
+      const nodes = categoryNodes ?? [];
+      const keywordLower = keyword.toLowerCase();
+      const matchingIds = new Set(
+        nodes
+          .filter((node) => node.name.toLowerCase().includes(keywordLower) && isCategoryActive(nodes, node.id))
+          .flatMap((node) => descendantIds(nodes, node.id)),
+      );
+      const activeMatches = nodes
+        .filter((node) => matchingIds.has(node.id) && isCategoryActive(nodes, node.id))
+        .map((node) => node.id);
+      if (activeMatches.length) where.OR.push(categoryMembershipWhere(activeMatches));
     }
 
-    let categoryNodes: any[] | undefined;
-    if (categoryId || categorySlug) {
-      const { rows: nodes, hierarchyAvailable } = await readCategories(
-        this.prisma,
-      );
-      categoryNodes = nodes;
+    if ((categoryId || categorySlug) && catalog) {
+      const { rows: nodes, hierarchyAvailable } = catalog;
       const requested = categoryId
         ? nodes.find((node) => node.id === String(categoryId))
         : nodes.find((node) => node.slug === String(categorySlug));

@@ -12,6 +12,7 @@ import { INQUIRY_PREFIX, readInquiryRecord } from '../chat/inquiry-record';
 import { AdminActor, recordActivity } from '../admin-activity/activity';
 import { readCategories } from '../business-categories/category-reader';
 import { applicationQuery } from './application-query';
+import { deliverSubmissionNotification, reviewLifecycleActions } from '../vendor-business/submission-notification';
 
 @Injectable()
 export class AdminApprovalsService {
@@ -438,12 +439,14 @@ export class AdminApprovalsService {
       where: {
         id: eventId,
         businessId: id,
-        action: { in: ['APPROVED', 'REJECTED', 'INFORMATION_REQUESTED'] },
+        action: { in: ['SUBMITTED', 'APPROVED', 'REJECTED', 'INFORMATION_REQUESTED'] },
       },
     });
     if (!event) throw new NotFoundException('Review notification not found');
     if (event.notificationStatus === 'SENT')
       throw new ConflictException('Notification was already sent');
+    if (event.notificationStatus === 'NOT_REQUIRED')
+      throw new ConflictException('This email was not tracked and cannot be retried');
     await this.prisma.$transaction(async (tx) => {
       await recordActivity(
         tx,
@@ -454,7 +457,10 @@ export class AdminApprovalsService {
         'Review notification retry requested',
       );
     });
-    return { notification: await this.deliverNotification(id, eventId) };
+    const notification = event.action === 'SUBMITTED'
+      ? await deliverSubmissionNotification(this.prisma, this.emailService, id, eventId)
+      : await this.deliverNotification(id, eventId);
+    return { notification };
   }
 
   private async deliverNotification(id: string, eventId: string) {
@@ -481,14 +487,7 @@ export class AdminApprovalsService {
       const latest = await this.prisma.applicationReviewEvent.findFirst({
         where: {
           businessId: id,
-          action: {
-            in: [
-              'APPROVED',
-              'REJECTED',
-              'INFORMATION_REQUESTED',
-              'RESUBMITTED',
-            ],
-          },
+          action: { in: reviewLifecycleActions },
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
