@@ -21,6 +21,16 @@ describe('Discovery category search', () => {
     business: { findMany, count: jest.fn().mockResolvedValue(0) },
   } as unknown as PrismaService);
   beforeEach(() => jest.clearAllMocks());
+  it('returns only public framing metadata alongside the original cover', async () => {
+    findMany.mockResolvedValueOnce([{
+      id: 'studio', coverImage: '/original.jpg', packages: [], reviews: [],
+      profileSettings: { vendorCardCover: { mode: 'fill', x: 20, y: 95, zoom: 999, unused: 'discard' } },
+    }]);
+    const { data } = await service.search({});
+    expect(data[0]).toMatchObject({ coverImage: '/original.jpg', vendorCardCover: { mode: 'fill', x: 20, y: 95, zoom: 250 } });
+    expect(data[0].vendorCardCover).not.toHaveProperty('unused');
+    expect(data[0]).not.toHaveProperty('profileSettings');
+  });
   it('matches typed keywords against names, descriptions, active listings and selected categories', async () => {
     await service.search({ q: '  TrAnSpOrT  ', city: 'Colombo' });
     const contains = { contains: 'TrAnSpOrT', mode: 'insensitive' };

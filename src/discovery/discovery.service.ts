@@ -14,6 +14,7 @@ import { readCategories } from '../business-categories/category-reader';
 import { withReviewEvidence } from '../reviews/review-evidence';
 import { coordinates, distanceKm } from './geo';
 import { businessWhatsapp } from '../vendor-business/public-contact';
+import { normalizeVendorCardCover } from '../vendor-business/profile-settings';
 import {
   categoryMembershipWhere,
   businessCategoryIds,
@@ -275,6 +276,7 @@ export class DiscoveryService {
           id: b.id,
           name: b.name,
           coverImage: b.coverImage,
+          vendorCardCover: normalizeVendorCardCover(b.profileSettings?.vendorCardCover),
           logo: b.logo,
           // Legacy flags have no recorded identity/registration evidence.
           isVerified: false,

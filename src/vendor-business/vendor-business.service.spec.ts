@@ -76,6 +76,18 @@ describe('VendorBusinessService', () => {
     });
   });
 
+  it('stores bounded card framing separately from the original photo', async () => {
+    findFirst.mockResolvedValue({ id: 'b1', coverImage: '/original.jpg', profileSettings: { policies: { bookingPolicy: 'Call first' } } });
+    const frame = { mode: 'fill', x: 140, y: 25, zoom: 150, unused: 'discard' };
+    await service.updateMyBusiness('vendor-1', { profileSettings: { vendorCardCover: frame } });
+    expect(update.mock.calls[0][0].data).toEqual({
+      profileSettings: { policies: { bookingPolicy: 'Call first' }, vendorCardCover: { mode: 'fill', x: 100, y: 25, zoom: 150 } },
+    });
+    findFirst.mockResolvedValue({ id: 'b1', coverImage: '/original.jpg', profileSettings: { vendorCardCover: frame } });
+    await service.updateMyBusiness('vendor-1', { coverImage: '/replacement.jpg' });
+    expect(update.mock.calls[1][0].data).toEqual({ coverImage: '/replacement.jpg', profileSettings: { vendorCardCover: { mode: 'fit', x: 50, y: 50, zoom: 100 } } });
+  });
+
   it('does not fabricate a profile when onboarding has not started', async () => {
     findFirst.mockResolvedValue(null);
     await expect(service.getMyBusiness('vendor-1')).rejects.toMatchObject({

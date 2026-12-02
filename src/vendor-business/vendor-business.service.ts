@@ -9,7 +9,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { readCategories } from '../business-categories/category-reader';
-import { mergeProfileSettings } from './profile-settings';
+import { mergeProfileSettings, normalizeVendorCardCover } from './profile-settings';
 import { coordinates } from '../discovery/geo';
 import { validatePublicContact } from './public-contact';
 import { profileIsComplete, profileReviewDigest, reviewRelations } from './profile-review';
@@ -116,6 +116,8 @@ export class VendorBusinessService {
       );
     if (settings && JSON.stringify(settings).length > 100000)
       throw new BadRequestException('Profile settings are too large');
+    if (settings && 'vendorCardCover' in settings)
+      settings.vendorCardCover = normalizeVendorCardCover(settings.vendorCardCover);
     if (
       settings?.maxBookingsPerDay !== undefined &&
       (!Number.isInteger(settings.maxBookingsPerDay) ||
@@ -338,12 +340,18 @@ export class VendorBusinessService {
       const { rows: categories } = await readCategories(this.prisma);
       data = prepareCategorySelection(data, business, categories);
     }
+    if (data.coverImage !== undefined && data.coverImage !== business.coverImage &&
+        business.profileSettings?.vendorCardCover && !Object.prototype.hasOwnProperty.call(data.profileSettings || {}, 'vendorCardCover')) {
+      data.profileSettings = { ...data.profileSettings, vendorCardCover: normalizeVendorCardCover(null) };
+    }
     if (data.profileSettings) {
       const existingSettings = business.profileSettings || {};
+      const framing = data.profileSettings.vendorCardCover;
       data.profileSettings = mergeProfileSettings(
         existingSettings,
         data.profileSettings,
       );
+      if (framing !== undefined) data.profileSettings.vendorCardCover = framing;
       const slug = data.profileSettings.seo?.slug;
       if (slug) {
         const duplicate = await this.prisma.business.findFirst({
