@@ -3,6 +3,14 @@ import { PrismaService } from '../prisma/prisma.service';
 
 describe('Discovery category search', () => {
   const findMany = jest.fn().mockResolvedValue([]);
+  const count = jest.fn().mockResolvedValue(0);
+  const local = {
+    OR: [
+      { city: { equals: 'Colombo', mode: 'insensitive' } },
+      { district: { equals: 'Colombo', mode: 'insensitive' } },
+    ],
+  };
+  const islandWide = { profileSettings: { path: ['servesIslandWide'], equals: true } };
   const nodes = [
     {
       id: 'r',
@@ -18,7 +26,7 @@ describe('Discovery category search', () => {
   ];
   const service = new DiscoveryService({
     businessCategory: { findMany: jest.fn().mockResolvedValue(nodes) },
-    business: { findMany, count: jest.fn().mockResolvedValue(0) },
+    business: { findMany, count },
   } as unknown as PrismaService);
   beforeEach(() => jest.clearAllMocks());
   it('returns only public framing metadata alongside the original cover', async () => {
@@ -32,12 +40,11 @@ describe('Discovery category search', () => {
     expect(data[0]).not.toHaveProperty('profileSettings');
   });
   it('matches typed keywords against names, descriptions, active listings and selected categories', async () => {
-    await service.search({ q: '  TrAnSpOrT  ', city: 'Colombo' });
+    await service.search({ q: '  TrAnSpOrT  ', city: 'Colombo', sortBy: 'PRICE_ASC' });
     const contains = { contains: 'TrAnSpOrT', mode: 'insensitive' };
-    expect(findMany.mock.calls[0][0].where).toEqual({
+    expect(findMany.mock.calls[0][0].where).toEqual({ AND: [{
       status: 'ACTIVE',
       vendorStatus: 'APPROVED',
-      city: { equals: 'Colombo', mode: 'insensitive' },
       OR: [
         { name: contains },
         { description: contains },
@@ -49,7 +56,7 @@ describe('Discovery category search', () => {
           })),
         ] },
       ],
-    });
+    }, { OR: [local, islandWide] }] });
   });
   it('ignores whitespace-only keywords and rejects oversized keywords', async () => {
     await service.search({ q: '   ' });
@@ -63,8 +70,9 @@ describe('Discovery category search', () => {
     ).toEqual(['c', 'r', 's']);
   });
   it('narrows to a service by ID and retains other filters', async () => {
-    await service.search({ categoryId: 's', city: 'Colombo', q: 'Classic' });
-    expect(findMany.mock.calls[0][0].where).toMatchObject({
+    await service.search({ categoryId: 's', city: 'Colombo', q: 'Classic', sortBy: 'PRICE_ASC' });
+    const query = findMany.mock.calls[0][0].where;
+    expect(query.AND[0]).toMatchObject({
       AND: [
         {
           OR: [
@@ -75,8 +83,42 @@ describe('Discovery category search', () => {
           ],
         },
       ],
-      city: { equals: 'Colombo', mode: 'insensitive' },
     });
+    expect(query.AND[1]).toEqual({ OR: [local, islandWide] });
+  });
+  it('paginates city or district matches before island-wide vendors without duplicates', async () => {
+    const baseRow = { packages: [], reviews: [] };
+    count.mockResolvedValueOnce(2).mockResolvedValueOnce(4);
+    findMany
+      .mockResolvedValueOnce([
+        { ...baseRow, id: 'city-match', city: 'Colombo', district: 'Colombo' },
+        { ...baseRow, id: 'district-match', city: 'Kaduwela', district: 'Colombo', profileSettings: { servesIslandWide: true } },
+      ])
+      .mockResolvedValueOnce([{ ...baseRow, id: 'remote', city: null, district: 'Matara', profileSettings: { servesIslandWide: true } }]);
+    const result = await service.search({ city: ' Colombo ', limit: 3 });
+    expect(result.data.map(({ id, servesIslandWide }) => ({ id, servesIslandWide }))).toEqual([
+      { id: 'city-match', servesIslandWide: false },
+      { id: 'district-match', servesIslandWide: true },
+      { id: 'remote', servesIslandWide: true },
+    ]);
+    expect(result.meta).toMatchObject({ total: 4 });
+    expect(findMany.mock.calls[0][0]).toMatchObject({ where: { AND: [expect.anything(), local] }, skip: 0, take: 2 });
+    expect(findMany.mock.calls[1][0]).toMatchObject({
+      where: { AND: [expect.anything(), { AND: [
+        islandWide,
+        { OR: [{ city: null }, { city: { not: 'Colombo', mode: 'insensitive' } }] },
+        { OR: [{ district: null }, { district: { not: 'Colombo', mode: 'insensitive' } }] },
+      ] }] },
+      skip: 0, take: 1,
+    });
+  });
+  it('keeps local vendors first when sorting by price', async () => {
+    findMany.mockResolvedValueOnce([
+      { id: 'remote', city: 'Matara', packages: [{ price: 100 }], reviews: [], profileSettings: { servesIslandWide: true } },
+      { id: 'local', city: 'COLOMBO', packages: [{ price: 250 }], reviews: [] },
+    ]);
+    const result = await service.search({ city: 'Colombo', sortBy: 'PRICE_ASC' });
+    expect(result.data.map(({ id }) => id)).toEqual(['local', 'remote']);
   });
   it('returns no vendors for unknown or inactive categories, not all vendors', async () => {
     await service.search({ categorySlug: 'missing' });

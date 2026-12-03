@@ -95,6 +95,40 @@ describe('VendorBusinessService', () => {
     });
   });
 
+  it('lets a vendor opt in and out of island-wide service without changing their location', async () => {
+    findFirst.mockResolvedValue({
+      id: 'b1',
+      city: 'Matara',
+      profileSettings: { policies: { bookingPolicy: 'Call first' } },
+    });
+    for (const servesIslandWide of [true, false]) {
+      await service.updateMyBusiness('vendor-1', { profileSettings: { servesIslandWide } });
+    }
+    expect(update.mock.calls.map(([{ data }]) => data)).toEqual([true, false].map((servesIslandWide) => ({
+      profileSettings: { policies: { bookingPolicy: 'Call first' }, servesIslandWide },
+    })));
+    await expect(service.updateMyBusiness('vendor-1', {
+      profileSettings: { servesIslandWide: 'true' },
+    })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('saves separate profile banner framing without replacing the card cover', async () => {
+    const vendorCardCover = { mode: 'fill', x: 20, y: 80, zoom: 150 };
+    findFirst.mockResolvedValue({ id: 'b1', coverImage: '/uploads/business/card.jpg', profileSettings: { vendorCardCover } });
+    await service.updateMyBusiness('vendor-1', { profileSettings: {
+      profileBannerImage: '/uploads/business/banner.jpg',
+      profileBannerFrame: { x: 90, y: -10, zoom: 400 },
+    } });
+    expect(update.mock.calls[0][0].data).toEqual({ profileSettings: {
+      vendorCardCover,
+      profileBannerImage: '/uploads/business/banner.jpg',
+      profileBannerFrame: { mode: 'fill', x: 90, y: 0, zoom: 250 },
+    } });
+    await expect(service.updateMyBusiness('vendor-1', {
+      profileSettings: { profileBannerImage: 'javascript:alert(1)' },
+    })).rejects.toMatchObject({ status: 400 });
+  });
+
   it('preserves real database failures', async () => {
     findFirst.mockRejectedValue({ code: 'P1001' });
     await expect(service.getMyBusiness('vendor-1')).rejects.toMatchObject({

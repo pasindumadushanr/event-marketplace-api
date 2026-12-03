@@ -198,9 +198,19 @@ export class DiscoveryService {
       ];
     }
 
-    if (city) {
-      where.city = { equals: String(city), mode: 'insensitive' };
-    }
+    const town = typeof city === 'string' ? city.trim() : '';
+    const locationMatch = { equals: town, mode: 'insensitive' as const };
+    const local: Prisma.BusinessWhereInput = {
+      OR: [{ city: locationMatch }, { district: locationMatch }],
+    };
+    const islandWide: Prisma.BusinessWhereInput = {
+      profileSettings: { path: ['servesIslandWide'], equals: true },
+    };
+    const locationWhere = (filter: Prisma.BusinessWhereInput): Prisma.BusinessWhereInput =>
+      ({ AND: [where, filter] });
+    const searchWhere = town
+      ? locationWhere(nearby ? local : { OR: [local, islandWide] })
+      : where;
 
     if (minPrice !== undefined || maxPrice !== undefined) {
       where.packages = {
@@ -221,9 +231,9 @@ export class DiscoveryService {
     // For MVP, if PRICE_ASC/DESC or RATING_DESC is requested, we will handle it after fetching if needed,
     // or we can just stick to basic sorting. We will fetch packages to compute the starting price anyway.
 
-    const [businesses, databaseTotal] = await Promise.all([
-      (this.prisma as any).business.findMany({
-        where,
+    const findBusinesses = (filter: Prisma.BusinessWhereInput, offset?: number, size?: number) =>
+      this.prisma.business.findMany({
+        where: filter,
         include: {
           category: { select: { name: true } },
           packages: {
@@ -235,10 +245,36 @@ export class DiscoveryService {
             select: { rating: true },
           },
         },
-        ...(aggregateSort ? {} : { skip, take }),
+        ...(offset !== undefined && size !== undefined ? { skip: offset, take: size } : {}),
         orderBy: [orderBy, { id: 'asc' }],
-      }),
-      (this.prisma as any).business.count({ where }),
+      });
+    const countBusinesses = (filter: Prisma.BusinessWhereInput) =>
+      this.prisma.business.count({ where: filter });
+    const rankedLocation = Boolean(town && !nearby);
+    const [businesses, databaseTotal] = await Promise.all([
+      rankedLocation && !aggregateSort
+        ? (async () => {
+            const locals = locationWhere(local);
+            const localCount = await countBusinesses(locals);
+            const localTake = Math.min(take, Math.max(0, localCount - skip));
+            const notEqual = { not: town, mode: 'insensitive' as const };
+            const remote = locationWhere({
+              AND: [
+                islandWide,
+                { OR: [{ city: null }, { city: notEqual }] },
+                { OR: [{ district: null }, { district: notEqual }] },
+              ],
+            });
+            const [localRows, remoteRows] = await Promise.all([
+              localTake ? findBusinesses(locals, skip, localTake) : [],
+              localTake < take
+                ? findBusinesses(remote, Math.max(0, skip - localCount), take - localTake)
+                : [],
+            ]);
+            return [...localRows, ...remoteRows];
+          })()
+        : findBusinesses(searchWhere, aggregateSort ? undefined : skip, aggregateSort ? undefined : take),
+      countBusinesses(searchWhere),
     ]);
 
     if (
@@ -251,7 +287,8 @@ export class DiscoveryService {
     // totals remain distinct even when multiple selected categories match.
     const mappedBusinesses = businesses
       .map((b) => {
-        const position = coordinates(b.profileSettings?.location);
+        const settings = b.profileSettings as Record<string, any> | null;
+        const position = coordinates(settings?.location);
         const distance =
           origin && position ? distanceKm(origin, position) : null;
         // Calculate Starting Price
@@ -276,11 +313,13 @@ export class DiscoveryService {
           id: b.id,
           name: b.name,
           coverImage: b.coverImage,
-          vendorCardCover: normalizeVendorCardCover(b.profileSettings?.vendorCardCover),
+          vendorCardCover: normalizeVendorCardCover(settings?.vendorCardCover),
           logo: b.logo,
           // Legacy flags have no recorded identity/registration evidence.
           isVerified: false,
           city: b.city,
+          district: b.district,
+          servesIslandWide: settings?.servesIslandWide === true,
           whatsapp: businessWhatsapp(b.profileSettings),
           category: b.category,
           categories: displayedBusinessCategories(b, categoryNodes || []),
@@ -313,6 +352,12 @@ export class DiscoveryService {
       mappedBusinesses.sort((a, b) => b.startingPrice - a.startingPrice);
     } else if (sortBy === 'RATING_DESC') {
       mappedBusinesses.sort((a, b) => b.rating - a.rating);
+    }
+    if (rankedLocation && aggregateSort) {
+      const townKey = town.toLowerCase();
+      const isLocal = (business: (typeof mappedBusinesses)[number]) =>
+        [business.city, business.district].some((value) => value?.toLowerCase() === townKey);
+      mappedBusinesses.sort((a, b) => Number(isLocal(b)) - Number(isLocal(a)));
     }
 
     return {

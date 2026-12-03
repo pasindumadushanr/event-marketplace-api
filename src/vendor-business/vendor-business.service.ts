@@ -118,6 +118,19 @@ export class VendorBusinessService {
       throw new BadRequestException('Profile settings are too large');
     if (settings && 'vendorCardCover' in settings)
       settings.vendorCardCover = normalizeVendorCardCover(settings.vendorCardCover);
+    if (settings && 'servesIslandWide' in settings && typeof settings.servesIslandWide !== 'boolean')
+      throw new BadRequestException('Island-wide service must be selected or cleared');
+    if (settings && 'profileBannerImage' in settings) {
+      const image = settings.profileBannerImage;
+      if (typeof image !== 'string' || image.length > 2048 ||
+          (image !== '' && !/^(https?:\/\/[^/\s]+\/|\/uploads\/)[^\s\\]+$/i.test(image)))
+        throw new BadRequestException('Upload a valid profile banner image');
+    }
+    if (settings && 'profileBannerFrame' in settings)
+      settings.profileBannerFrame = normalizeVendorCardCover({
+        ...(typeof settings.profileBannerFrame === 'object' ? settings.profileBannerFrame : {}),
+        mode: 'fill',
+      });
     if (
       settings?.maxBookingsPerDay !== undefined &&
       (!Number.isInteger(settings.maxBookingsPerDay) ||
