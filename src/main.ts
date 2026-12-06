@@ -17,7 +17,8 @@ async function bootstrap() {
     process.exit(1);
   }
 
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
+  app.enableShutdownHooks();
   app.useGlobalFilters(new ApiErrorFilter());
   if (
     process.env.NODE_ENV === 'production' &&

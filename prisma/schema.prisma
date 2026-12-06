@@ -530,3 +530,31 @@ model PackageTemplate {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 }
+
+model WhatsAppSupportSession {
+  senderKey     String   @id @map("sender_key")
+  step          String
+  language      String?
+  lastMessageAt BigInt   @map("last_message_at")
+  updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@map("wa_support_session")
+}
+
+model WhatsAppSupportOutbox {
+  messageKey String    @id @map("message_key")
+  recipient  String?
+  reply      String?
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  claimedAt  DateTime? @map("claimed_at") @db.Timestamptz(6)
+
+  // The partial pending-reply index is managed by the SQL migration.
+  @@map("wa_support_outbox")
+}
+
+model WhatsAppSupportBudget {
+  periodKey String @id @map("period_key")
+  attempts  Int
+
+  @@map("wa_support_budget")
+}

@@ -37,6 +37,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { HealthController } from './health/health.controller';
 import { AdminActivityController } from './admin-activity/admin-activity.controller';
 import { PlatformSettingsModule } from './platform-settings/platform-settings.module';
+import { WhatsAppSupportModule } from './whatsapp-support/whatsapp-support.module';
 
 @Module({
   imports: [
@@ -54,6 +55,7 @@ import { PlatformSettingsModule } from './platform-settings/platform-settings.mo
       },
     ]),
     PrismaModule,
+    WhatsAppSupportModule,
     PlatformSettingsModule,
     UsersModule,
     AuthModule,
