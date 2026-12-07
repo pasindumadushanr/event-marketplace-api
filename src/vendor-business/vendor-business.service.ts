@@ -9,7 +9,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { readCategories } from '../business-categories/category-reader';
-import { mergeProfileSettings, normalizeVendorCardCover } from './profile-settings';
+import { isAvailabilityDate, mergeProfileSettings, normalizeVendorCardCover, vendorAvailabilityFields } from './profile-settings';
 import { coordinates } from '../discovery/geo';
 import { validatePublicContact } from './public-contact';
 import { profileIsComplete, profileReviewDigest, reviewRelations } from './profile-review';
@@ -140,17 +140,11 @@ export class VendorBusinessService {
       throw new BadRequestException(
         'Daily booking capacity must be between 1 and 100',
       );
-    if (
-      settings?.blockedDates !== undefined &&
-      (!Array.isArray(settings.blockedDates) ||
-        settings.blockedDates.some(
-          (day: unknown) =>
-            typeof day !== 'string' ||
-            !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
-            Number.isNaN(Date.parse(day)),
-        ))
-    )
-      throw new BadRequestException('Blocked dates must use YYYY-MM-DD');
+    for (const field of vendorAvailabilityFields) {
+      const dates = settings?.[field];
+      if (dates !== undefined && (!Array.isArray(dates) || !dates.every(isAvailabilityDate)))
+        throw new BadRequestException('Availability dates must use a valid YYYY-MM-DD date');
+    }
     if (
       settings?.seo?.slug &&
       !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(settings.seo.slug)

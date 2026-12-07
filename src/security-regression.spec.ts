@@ -62,11 +62,11 @@ describe('Booking privacy and availability', () => {
     ).rejects.toMatchObject({ status: 400 });
     expect(db.package.findUnique).not.toHaveBeenCalled();
   });
-  it('rejects blocked dates without creating a booking', async () => {
+  it.each(['blockedDates', 'manuallyBookedDates'])('rejects dates in %s without creating a booking', async (field) => {
     db.business.findUnique.mockResolvedValue({
       status: 'ACTIVE',
       vendorStatus: 'APPROVED',
-      profileSettings: { blockedDates: ['2099-01-01'] },
+      profileSettings: { [field]: ['2099-01-01'] },
     });
     await expect(
       service.createBooking('c', { packageId: 'p', date: '2099-01-01' }),

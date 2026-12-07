@@ -41,6 +41,21 @@ describe('VendorBusinessService', () => {
     expect(findFirst).not.toHaveBeenCalled();
   });
 
+  it('rejects invalid manual booking dates before touching the database', async () => {
+    await expect(service.updateMyBusiness('vendor-1', {
+      profileSettings: { manuallyBookedDates: ['2027-02-30'] },
+    })).rejects.toMatchObject({ status: 400 });
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
+  it('preserves a manual booking when saving a separate range of blocked dates', async () => {
+    findFirst.mockResolvedValue({ id: 'b1', profileSettings: { manuallyBookedDates: ['2099-01-02'] } });
+    await service.updateMyBusiness('vendor-1', { profileSettings: { blockedDates: ['2099-01-01'] } });
+    expect(update.mock.calls[0][0].data.profileSettings).toEqual({
+      blockedDates: ['2099-01-01'], manuallyBookedDates: ['2099-01-02'],
+    });
+  });
+
   it('saves or clears coordinates without losing other profile settings', async () => {
     const point = { latitude: 6.9, longitude: 79.8 };
     findFirst.mockResolvedValue({

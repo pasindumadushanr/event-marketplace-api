@@ -14,7 +14,7 @@ import { readCategories } from '../business-categories/category-reader';
 import { withReviewEvidence } from '../reviews/review-evidence';
 import { coordinates, distanceKm } from './geo';
 import { businessWhatsapp } from '../vendor-business/public-contact';
-import { normalizeVendorCardCover } from '../vendor-business/profile-settings';
+import { normalizeVendorCardCover, vendorUnavailableDates } from '../vendor-business/profile-settings';
 import {
   categoryMembershipWhere,
   businessCategoryIds,
@@ -489,9 +489,7 @@ export class DiscoveryService {
       ),
       unavailableDates: [
         ...new Set([
-          ...(Array.isArray(business.profileSettings?.blockedDates)
-            ? business.profileSettings.blockedDates
-            : []),
+          ...vendorUnavailableDates(business.profileSettings),
           ...[...counts]
             .filter(([, count]) => count >= capacity)
             .map(([key]) => key),

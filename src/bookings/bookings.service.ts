@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { bookingDay, todayInSriLanka } from './booking-day';
+import { vendorUnavailableDates } from '../vendor-business/profile-settings';
 
 @Injectable()
 export class BookingsService {
@@ -29,7 +30,7 @@ export class BookingsService {
       business.vendorStatus !== 'APPROVED'
     )
       throw new BadRequestException('This business is not accepting bookings');
-    if (business.profileSettings?.blockedDates?.includes(day.key))
+    if (vendorUnavailableDates(business.profileSettings).includes(day.key))
       throw new BadRequestException('The vendor is unavailable on this date');
     const booked = await tx.booking.count({
       where: {

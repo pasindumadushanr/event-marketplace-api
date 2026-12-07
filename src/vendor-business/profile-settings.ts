@@ -29,3 +29,18 @@ export function mergeProfileSettings(
   }
   return result;
 }
+
+export const vendorAvailabilityFields = ['blockedDates', 'manuallyBookedDates'] as const;
+
+export function isAvailabilityDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const timestamp = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(timestamp.getTime()) && timestamp.toISOString().slice(0, 10) === value;
+}
+
+export function vendorUnavailableDates(settings: Record<string, unknown> | null | undefined): string[] {
+  return vendorAvailabilityFields.flatMap((field) => {
+    const dates = settings?.[field];
+    return Array.isArray(dates) ? dates.filter(isAvailabilityDate) : [];
+  });
+}

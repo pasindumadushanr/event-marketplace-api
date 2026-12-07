@@ -1,6 +1,19 @@
 import { DiscoveryService } from './discovery.service';
 import { PrismaService } from '../prisma/prisma.service';
 
+it('shows manual bookings as unavailable on the customer profile without returning booking records', async () => {
+  const service = new DiscoveryService({
+    business: { findFirst: jest.fn().mockResolvedValue({
+      id: 'b1', reviews: [], packages: [],
+      profileSettings: { blockedDates: ['2099-01-01'], manuallyBookedDates: ['2099-01-02'] },
+      bookings: [{ date: new Date('2099-01-03') }],
+    }) },
+  } as unknown as PrismaService);
+  const profile = await service.getVendorProfile('studio');
+  expect(profile?.unavailableDates).toEqual(['2099-01-01', '2099-01-02', '2099-01-03']);
+  expect(profile).not.toHaveProperty('bookings');
+});
+
 describe('Discovery category search', () => {
   const findMany = jest.fn().mockResolvedValue([]);
   const count = jest.fn().mockResolvedValue(0);
