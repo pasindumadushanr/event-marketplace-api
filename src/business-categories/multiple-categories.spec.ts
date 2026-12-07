@@ -212,7 +212,7 @@ describe('Multiple vendor categories', () => {
   });
   it('combines category membership with text and location filters rather than overwriting them', async () => {
     const findMany = jest.fn().mockResolvedValue([]);
-    const count = jest.fn().mockResolvedValue(0);
+    const count = jest.fn().mockResolvedValue(1);
     const prisma = {
       businessCategory: { findMany: jest.fn().mockResolvedValue(nodes) },
       business: { findMany, count },
@@ -222,13 +222,22 @@ describe('Multiple vendor categories', () => {
       city: 'Colombo',
       q: 'Studio',
     });
-    const where = findMany.mock.calls[0][0].where;
-    expect(where.status).toBe('ACTIVE');
-    expect(where.vendorStatus).toBe('APPROVED');
-    expect(where.OR).toHaveLength(2);
-    expect(where.AND).toEqual([categoryMembershipWhere(['video'])]);
-    expect(where.city.equals).toBe('Colombo');
-    expect(count).toHaveBeenCalledWith({ where });
+    const contains = { contains: 'Studio', mode: 'insensitive' };
+    const criteria = {
+      status: 'ACTIVE',
+      vendorStatus: 'APPROVED',
+      OR: [
+        { name: contains },
+        { description: contains },
+        { packages: { some: { status: 'ACTIVE', name: contains } } },
+      ],
+      AND: [categoryMembershipWhere(['video'])],
+    };
+    const location = { equals: 'Colombo', mode: 'insensitive' };
+    const local = { OR: [{ city: location }, { district: location }] };
+    const islandWide = { profileSettings: { path: ['servesIslandWide'], equals: true } };
+    expect(findMany.mock.calls[0][0].where).toEqual({ AND: [criteria, local] });
+    expect(count).toHaveBeenCalledWith({ where: { AND: [criteria, { OR: [local, islandWide] }] } });
   });
   it('returns active additional labels on public profiles, never hidden categories', async () => {
     const business = {

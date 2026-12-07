@@ -5,6 +5,7 @@ import { safeUserSelect } from './users/safe-user';
 import { assertSession } from './auth/session';
 import { AuthService } from './auth/auth.service';
 import { AdminApprovalsService } from './admin-approvals/admin-approvals.service';
+import { profileReviewDigest } from './vendor-business/profile-review';
 import { AdminCmsService } from './admin-cms/admin-cms.service';
 import { AdminActivityController } from './admin-activity/admin-activity.controller';
 import { ChatGateway } from './chat/chat.gateway';
@@ -256,8 +257,30 @@ describe('Session revocation', () => {
 describe('Admin activity history', () => {
   it('records application approval and rejection with the actor identity', async () => {
     const db = database();
+    const application = {
+      id: 'business',
+      vendorStatus: 'UNDER_REVIEW',
+      vendor: { status: 'ACTIVE', emailVerified: true },
+      name: 'Sunrise Photography',
+      description: 'Wedding photography',
+      logo: '/logo.jpg',
+      coverImage: '/cover.jpg',
+      phone: '0771234567',
+      email: 'vendor@example.com',
+      address: '10 Main Street',
+      city: 'Colombo',
+      submittedAt: new Date('2026-11-10T00:00:00Z'),
+      profileSettings: { policies: { bookingPolicy: 'Contact us first' } },
+    };
+    db.business.findUnique.mockResolvedValue({
+      ...application,
+      profileSettings: {
+        ...application.profileSettings,
+        profileReviewDigest: profileReviewDigest(application),
+      },
+    });
     const service = new AdminApprovalsService(db, {} as any);
-    await service.approveApplication('business', actor);
+    await service.approveApplication('business', actor, application.submittedAt.toISOString());
     await service.rejectApplication(
       'business',
       'Private document details',

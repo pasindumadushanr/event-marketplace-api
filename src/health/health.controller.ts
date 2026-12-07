@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Header,
   ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
@@ -14,6 +15,7 @@ import { taxonomyRows } from '../business-categories/category-taxonomy';
 export class HealthController {
   constructor(private readonly prisma: PrismaService) {}
   @Get()
+  @Header('X-Vendor-Calendar-Status', 'date-status-v1')
   async health() {
     try {
       await this.prisma.$queryRaw`SELECT 1`;
