@@ -11,6 +11,7 @@ import {
   taxonomyRows,
 } from '../business-categories/category-taxonomy';
 import { readCategories } from '../business-categories/category-reader';
+import { vendorCatalogueKeywordIds } from '../business-categories/vendor-catalogue-keywords';
 import { withReviewEvidence } from '../reviews/review-evidence';
 import { coordinates, distanceKm } from './geo';
 import { businessWhatsapp } from '../vendor-business/public-contact';
@@ -148,16 +149,22 @@ export class DiscoveryService {
         { packages: { some: { status: 'ACTIVE', name: contains } } },
       ];
       const nodes = categoryNodes ?? [];
-      const keywordLower = keyword.toLowerCase();
-      const matchingIds = new Set(
-        nodes
-          .filter((node) => node.name.toLowerCase().includes(keywordLower) && isCategoryActive(nodes, node.id))
-          .flatMap((node) => descendantIds(nodes, node.id)),
-      );
-      const activeMatches = nodes
-        .filter((node) => matchingIds.has(node.id) && isCategoryActive(nodes, node.id))
-        .map((node) => node.id);
-      if (activeMatches.length) where.OR.push(categoryMembershipWhere(activeMatches));
+      const mappedIds = vendorCatalogueKeywordIds(nodes, keyword);
+      if (mappedIds.length) {
+        // A curated alias is a category result, not unrestricted text search.
+        where.OR = categoryMembershipWhere(mappedIds).OR;
+      } else {
+        const keywordLower = keyword.toLowerCase();
+        const matchingIds = new Set(
+          nodes
+            .filter((node) => node.name.toLowerCase().includes(keywordLower) && isCategoryActive(nodes, node.id))
+            .flatMap((node) => descendantIds(nodes, node.id)),
+        );
+        const activeMatches = nodes
+          .filter((node) => matchingIds.has(node.id) && isCategoryActive(nodes, node.id))
+          .map((node) => node.id);
+        if (activeMatches.length) where.OR.push(categoryMembershipWhere(activeMatches));
+      }
     }
 
     if ((categoryId || categorySlug) && catalog) {
