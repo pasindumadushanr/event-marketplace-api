@@ -13,6 +13,7 @@ import {
   NotFoundException,
   Optional,
   BadRequestException,
+  Header,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { PlatformSettingsService } from '../platform-settings/platform-settings.service';
@@ -24,6 +25,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../roles/guards/roles.guard';
 import { Roles } from '../roles/decorators/roles.decorator';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { SERVICE_ACCOUNTS_KEY, validateServiceAccounts } from './service-accounts';
 
 @Controller('admin/cms')
 export class AdminCmsController {
@@ -248,6 +250,22 @@ export class AdminCmsController {
     return this.service.getBlogPostBySlug(slug, false);
   }
 
+  @Get('service-accounts')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('SUPER_ADMIN')
+  @Header('Cache-Control', 'private, no-store')
+  async getServiceAccounts() {
+    return validateServiceAccounts((await this.service.getSetting(SERVICE_ACCOUNTS_KEY)) ?? {});
+  }
+
+  @Post('service-accounts')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('SUPER_ADMIN')
+  @Header('Cache-Control', 'private, no-store')
+  saveServiceAccounts(@Body() body: unknown, @Request() req: any) {
+    return this.service.upsertSetting(SERVICE_ACCOUNTS_KEY, validateServiceAccounts(body), req.user);
+  }
+
   // SETTINGS ENDPOINTS
   @Get('public/platform-settings')
   getPlatformSettings() {
@@ -302,6 +320,7 @@ export class AdminCmsController {
     @Body() data: any,
     @Request() req: any,
   ) {
+    if (key === SERVICE_ACCOUNTS_KEY) throw new NotFoundException();
     return this.service.upsertSetting(key, data.value, req.user);
   }
 
@@ -327,6 +346,7 @@ export class AdminCmsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'SUPER_ADMIN')
   async getPrivateSetting(@Param('key') key: string) {
+    if (key === SERVICE_ACCOUNTS_KEY) throw new NotFoundException();
     if (managedKeys.includes(key) && this.settings)
       return this.settings.read(key);
     if (key === 'FOOTER_CONTENT' && this.settings) {
