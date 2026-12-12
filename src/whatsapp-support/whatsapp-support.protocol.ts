@@ -65,6 +65,8 @@ export type CustomerText = {
   from: string;
   text: string;
   timestamp: number;
+  alternate?: string;
+  manual?: boolean;
 };
 
 const isPhone = (value: unknown): value is string =>
@@ -72,9 +74,7 @@ const isPhone = (value: unknown): value is string =>
 const isScopedUser = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Z]{2}\.[A-Za-z0-9]{1,128}$/.test(value);
 
-export function recipientFields(
-  value: string,
-): { to: string } | { recipient: string } {
+export function recipientFields(value: string): { to: string } | { recipient: string } {
   if (isPhone(value)) return { to: value };
   if (isScopedUser(value)) return { recipient: value };
   throw new Error('Invalid WhatsApp recipient');
@@ -88,7 +88,7 @@ const records = (value: unknown): Record<string, unknown>[] =>
       )
     : [];
 
-export function readCustomerTexts(
+export function readSupportEvents(
   payload: unknown,
   config: Pick<WhatsAppConfig, 'accountId' | 'phoneNumberId'>,
   now = Math.floor(Date.now() / 1000),
@@ -101,7 +101,7 @@ export function readCustomerTexts(
     if (entry.id !== config.accountId) continue;
     for (const change of records(entry.changes)) {
       if (
-        change.field !== 'messages' ||
+        (change.field !== 'messages' && change.field !== 'smb_message_echoes') ||
         !change.value ||
         typeof change.value !== 'object'
       )
@@ -109,35 +109,41 @@ export function readCustomerTexts(
       const value = change.value as {
         metadata?: { phone_number_id?: unknown };
         messages?: unknown;
+        message_echoes?: unknown;
       };
       if (value.metadata?.phone_number_id !== config.phoneNumberId) continue;
-      for (const message of records(value.messages)) {
-        if (message.type !== 'text') continue;
-        const { id, from, from_user_id: scopedUser, timestamp } = message;
-        const text = (message.text as { body?: unknown } | undefined)?.body;
+      const manual = change.field === 'smb_message_echoes';
+      for (const message of records(manual ? value.message_echoes : value.messages)) {
+        if (!manual && message.type !== 'text') continue;
+        const { id, timestamp } = message;
+        const from = manual ? message.to : message.from;
+        const scopedUser = manual ? message.to_user_id : message.from_user_id;
+        const text = manual ? '' : (message.text as { body?: unknown } | undefined)?.body;
         const sentAt =
           typeof timestamp === 'string' && /^\d{1,12}$/.test(timestamp)
             ? Number(timestamp)
             : NaN;
         if (typeof id !== 'string' || !/^wamid\.[\w+=/\-]{1,510}$/.test(id))
           continue;
-        const sender = isScopedUser(scopedUser)
-          ? scopedUser
-          : isPhone(from)
-            ? from
-            : undefined;
+        const sender = isScopedUser(scopedUser) ? scopedUser : isPhone(from) ? from : undefined;
         if (!sender) continue;
-        if (typeof text !== 'string' || !text.trim() || text.length > 4096)
+        if (typeof text !== 'string' || (!manual && !text.trim()) || text.length > 4096)
           continue;
         if (
           !Number.isSafeInteger(sentAt) ||
-          sentAt < now - 900 ||
+          sentAt <= now - (manual ? 86400 : 900) ||
           sentAt > now + 120
         )
           continue;
-        messages.push({ id, from: sender, text, timestamp: sentAt });
+        messages.push({ id, from: sender, text, timestamp: sentAt,
+          ...(manual ? { manual: true } : {}),
+          ...(isScopedUser(scopedUser) && isPhone(from) ? { alternate: from } : {}) });
       }
     }
   }
-  return messages.sort((a, b) => a.timestamp - b.timestamp);
+  return messages.sort((a, b) => a.timestamp - b.timestamp || Number(!!b.manual) - Number(!!a.manual));
+}
+
+export function readCustomerTexts(...args: Parameters<typeof readSupportEvents>) {
+  return readSupportEvents(...args).filter(message => !message.manual);
 }

@@ -6,7 +6,7 @@ import { nextReply } from './whatsapp-support.flow';
 import type { FlowState } from './whatsapp-support.flow';
 import {
   loadWhatsAppConfig,
-  readCustomerTexts,
+  readSupportEvents,
   recipientFields,
 } from './whatsapp-support.protocol';
 import type { CustomerText, WhatsAppConfig } from './whatsapp-support.protocol';
@@ -37,7 +37,7 @@ export class WhatsAppSupportService {
   async accept(payload: unknown) {
     const config = this.config;
     if (!config) return;
-    for (const message of readCustomerTexts(payload, config)) {
+    for (const message of readSupportEvents(payload, config)) {
       await this.queue(message, config);
     }
   }
@@ -47,11 +47,14 @@ export class WhatsAppSupportService {
       createHmac('sha256', config.appSecret)
         .update(`${scope}:${config.phoneNumberId}:${value}`)
         .digest('hex');
+    const recipients = message.alternate ? [message.from, message.alternate] : [message.from];
+    const senderKeys = recipients.map(value => keyed('sender', value)).sort();
     const senderKey = keyed('sender', message.from);
     const messageKey = keyed('message', message.id);
     return this.prisma.$transaction(async (tx) => {
       // Preserve menu state when Meta delivers two messages from one sender concurrently.
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${senderKey}, 0))::text`;
+      for (const key of senderKeys)
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))::text`;
       const inserted = await tx.$executeRaw`
         INSERT INTO wa_support_outbox (message_key, created_at)
         VALUES (${messageKey}, clock_timestamp()) ON CONFLICT DO NOTHING`;
@@ -59,15 +62,38 @@ export class WhatsAppSupportService {
 
       const [last] = await tx.$queryRaw<Session[]>`
         SELECT step, language, last_message_at FROM wa_support_session
-        WHERE sender_key = ${senderKey} AND updated_at >= now() - interval '7 days'`;
-      if (last && Number(last.last_message_at) > message.timestamp) return;
+        WHERE sender_key = ANY(${senderKeys}::text[]) AND updated_at >= now() - interval '7 days'
+        ORDER BY last_message_at DESC, updated_at DESC LIMIT 1`;
+      const save = async (state: FlowState) => {
+        for (const key of senderKeys)
+          await tx.$executeRaw`
+            INSERT INTO wa_support_session (sender_key, step, language, last_message_at)
+            VALUES (${key}, ${state.step}, ${state.language ?? null}, ${BigInt(message.timestamp)})
+            ON CONFLICT (sender_key) DO UPDATE SET step = EXCLUDED.step, language = EXCLUDED.language,
+              last_message_at = EXCLUDED.last_message_at, updated_at = now()`;
+      };
+      const cancelPending = () => tx.$executeRaw`
+        UPDATE wa_support_outbox SET recipient = NULL, reply = NULL
+        WHERE recipient = ANY(${recipients}::text[]) AND claimed_at IS NULL`;
+      const elapsed = last ? message.timestamp - Number(last.last_message_at) : Infinity;
+      if (message.manual) {
+        if (last?.step === 'manual' && elapsed < 0) return;
+        await cancelPending();
+        await save({ step: 'manual', language: last?.language ?? undefined });
+        return;
+      }
+      if (elapsed < 0) return;
+      const active = last?.step === 'manual' && elapsed >= 86400 ? undefined : last;
       const next = nextReply(
-        last
-          ? { step: last.step, language: last.language ?? undefined }
+        active
+          ? { step: active.step, language: active.language ?? undefined }
           : undefined,
         message.text,
       );
       if (!next.text) return;
+      // Repeated commands shouldn't flood the chat. Keep valid menu selections responsive.
+      if (elapsed < 10 && next.state.step === active?.step) return;
+      if (active) await cancelPending();
 
       const daily = await tx.$executeRaw`
         INSERT INTO wa_support_budget (period_key, attempts)
@@ -82,11 +108,7 @@ export class WhatsAppSupportService {
         WHERE wa_support_budget.attempts < ${config.monthlyLimit}`;
       if (monthly === 0) return;
 
-      await tx.$executeRaw`
-        INSERT INTO wa_support_session (sender_key, step, language, last_message_at)
-        VALUES (${senderKey}, ${next.state.step}, ${next.state.language ?? null}, ${BigInt(message.timestamp)})
-        ON CONFLICT (sender_key) DO UPDATE SET step = EXCLUDED.step, language = EXCLUDED.language,
-          last_message_at = EXCLUDED.last_message_at, updated_at = now()`;
+      await save(next.state);
       await tx.$executeRaw`
         UPDATE wa_support_outbox SET recipient = ${message.from}, reply = ${next.text}
         WHERE message_key = ${messageKey}`;
@@ -106,6 +128,7 @@ export class WhatsAppSupportService {
           WITH pending AS (
             SELECT message_key, recipient, reply FROM wa_support_outbox
             WHERE recipient IS NOT NULL AND reply IS NOT NULL AND claimed_at IS NULL
+              AND created_at <= now() - interval '3 seconds'
               AND created_at >= now() - interval '5 minutes'
               AND created_at >= (date_trunc('month', now() AT TIME ZONE 'Asia/Colombo') AT TIME ZONE 'Asia/Colombo')
             ORDER BY created_at, message_key LIMIT 1 FOR UPDATE SKIP LOCKED

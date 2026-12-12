@@ -8,6 +8,7 @@ import { nextReply } from './whatsapp-support.flow';
 import {
   loadWhatsAppConfig,
   readCustomerTexts,
+  readSupportEvents,
   recipientFields,
 } from './whatsapp-support.protocol';
 import { WhatsAppSupportService } from './whatsapp-support.service';
@@ -52,6 +53,28 @@ const event = (
 });
 
 describe('WhatsApp customer support', () => {
+  it.each(['language', 'menu', 'invitation'] as const)('hands free text off once at %s', step => {
+    const result = nextReply({ step, language: step === 'language' ? undefined : 'en' }, 'How much?');
+    expect(result.state.step).toBe('handoff');
+    expect(result.text).toContain('our team');
+    for (const text of ['Kandy', 'OK', '1', 'Thanks'])
+      expect(nextReply(result.state, text).text).toBeUndefined();
+    expect(nextReply(result.state, 'menu').text).toBeTruthy();
+  });
+
+  const echo = (to = sampleText.from) => ({
+    object: 'whatsapp_business_account',
+    entry: [{id: config.accountId, changes: [{field: 'smb_message_echoes', value: {
+      metadata: {phone_number_id: config.phoneNumberId},
+      message_echoes: [{id: 'wamid.manual', timestamp: sampleText.timestamp, from: '94722222222', to, type: 'image'}],
+    }}]}],
+  });
+  it('uses only the echo recipient, never its business sender or message content', () => {
+    expect(readSupportEvents(echo(),config)[0]).toMatchObject({manual:true,from:sampleText.from,text:''});
+    expect(readSupportEvents(echo('invalid'),config)).toEqual([]);
+    expect(readCustomerTexts(echo(),config)).toEqual([]);
+    expect(readSupportEvents(echo(),config,Number(sampleText.timestamp)+86400)).toEqual([]);
+  });
   it('starts in both languages and follows the requested menu', () => {
     const welcome = nextReply(undefined, 'Hi');
     expect(welcome.text).toContain('සිංහල');
@@ -101,10 +124,7 @@ describe('WhatsApp customer support', () => {
     const scoped = 'LK.1234567890';
     const inbound = { ...sampleText, from: '', from_user_id: scoped };
     expect(readCustomerTexts(event(inbound), config)[0].from).toBe(scoped);
-    expect(
-      readCustomerTexts(event({ ...inbound, from: sampleText.from }), config)[0]
-        .from,
-    ).toBe(scoped);
+    expect(readCustomerTexts(event({ ...inbound, from: sampleText.from }), config)[0].from).toBe(scoped);
     expect(recipientFields(scoped)).toEqual({ recipient: scoped });
     expect(recipientFields(sampleText.from)).toEqual({ to: sampleText.from });
   });
@@ -169,6 +189,33 @@ describe('WhatsApp customer support', () => {
       const { tx, service } = queue([0]);
       await service.accept(event());
       expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancels pending replies and pauses without spending quota on a manual echo', async () => {
+      const {tx,service} = queue([1]);
+      await service.accept(echo());
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(3);
+      expect(tx.$executeRaw.mock.calls[1][1]).toEqual([sampleText.from]);
+      expect(tx.$executeRaw.mock.calls[2][2]).toBe('manual');
+    });
+
+    it.each([
+      ['manual', 86399, 'Hi', false],
+      ['manual', 86399, 'LANGUAGE', false],
+      ['manual', 4, 'MENU', true],
+      ['manual', 86400, 'Hi', true],
+      ['menu', 3, 'MENU', false],
+      ['menu', 3, '4', true],
+      ['handoff', 120, 'hello?', false],
+    ] as const)('handles %s after %s seconds: %s', async (step, seconds, body, shouldReply) => {
+      const {tx,service} = queue([1,1,1,1,1,1]);
+      tx.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{
+        step, language:'en', last_message_at: BigInt(Number(sampleText.timestamp)-seconds),
+      }]);
+      await service.accept(event({...sampleText,text:{body}}));
+      const sends = tx.$executeRaw.mock.calls.filter(call => call[1] === sampleText.from);
+      expect(sends).toHaveLength(shouldReply ? 1 : 0);
+      if (!shouldReply) expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
     });
 
     it('does not queue or change conversation state above the monthly limit', async () => {

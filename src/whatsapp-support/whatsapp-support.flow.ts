@@ -7,6 +7,7 @@ const welcome = [
   '2️⃣ English',
   '',
   'Reply with 1 or 2. / 1 හෝ 2 ලෙස පිළිතුරු එවන්න.',
+  'For a person, type your question. / කණ්ඩායමේ උදව් සඳහා ඔබේ ප්‍රශ්නය ලියන්න.',
 ].join('\n');
 
 // The team verifies the design code and price in the conversation.
@@ -51,7 +52,7 @@ const messages = {
 
 type Language = 'en' | 'si';
 type Step =
-  'language' | 'menu' | 'invitation' | 'profile' | 'details' | 'handoff';
+  'language' | 'menu' | 'invitation' | 'profile' | 'details' | 'handoff' | 'manual';
 export type FlowState = { step: Step; language?: Language };
 
 export function nextReply(
@@ -63,6 +64,9 @@ export function nextReply(
     .replace(/[\uFE0F\u20E3]/g, '')
     .trim()
     .toUpperCase();
+  if (state?.step === 'manual' && key !== 'MENU') return { state };
+  if (state?.step === 'handoff' && key !== 'MENU' && key !== 'LANGUAGE')
+    return { state };
   if (
     !state ||
     key === 'LANGUAGE' ||
@@ -73,7 +77,9 @@ export function nextReply(
     const language = key === '1' ? 'si' : key === '2' ? 'en' : null;
     return language
       ? { state: { step: 'menu', language }, text: messages[language].menu }
-      : { state, text: welcome };
+      : key === 'MENU'
+        ? { state, text: welcome }
+        : { state: { step: 'handoff' }, text: messages.si.handoff + '\n' + messages.en.handoff };
   }
 
   const language = state.language!;
@@ -83,7 +89,6 @@ export function nextReply(
     text: copy[message],
   });
   if (key === 'MENU') return reply('menu', 'menu');
-  if (state.step === 'handoff') return { state };
   if (key === 'HELP') return reply('details', 'help');
 
   switch (state.step) {
@@ -93,11 +98,11 @@ export function nextReply(
       if (key === '3') return reply('profile', 'profile');
       if (key === '4') return reply('invitation', 'invitation');
       if (key === '5') return reply('details', 'other');
-      return reply('menu', 'menu');
+      return reply('handoff', 'handoff');
     case 'invitation':
       if (key === 'STATUS') return reply('details', 'status');
       if (templateCode.test(key)) return reply('handoff', 'code');
-      return reply('invitation', 'invalidCode');
+      return reply('handoff', 'handoff');
     default:
       return reply('handoff', 'handoff');
   }

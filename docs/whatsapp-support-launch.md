@@ -1,5 +1,11 @@
 # Launch Nakathata WhatsApp customer replies
 
+## Human takeover (requires the matching backend release)
+
+Keep `messages` enabled and also subscribe to `smb_message_echoes` for the connected WhatsApp Business app. Confirm actual delivery with a staff-owned conversation before relying on it. A received manual echo cancels unclaimed replies for that chat and starts a 24-hour pause from the message timestamp. Another manual reply renews it. Only an explicit customer `MENU` restarts during this pause. No message is sent just because the pause expires. A missing echo cannot trigger takeover, and a reply already sent or claimed cannot be recalled.
+
+Unrecognized text during language/menu/design selection now hands off once. Repeated same-step commands within 10 seconds are suppressed; an unclaimed prompt is replaced by a newer selection. The queue waits at least three seconds before claiming a reply. No schema change is needed. No automated handoff notification is sent to staff; monitor the business inbox.
+
 This is the production bot, not the old PowerShell test bot or Cloudflare quick tunnel. It only sends plain-text replies to recent inbound customer texts, including WhatsApp users identified by a business-scoped user ID rather than a phone number. It never sends broadcasts, templates, or order confirmations. It guides customers in Sinhala and English and stops automatically after a handoff until they ask for `MENU` or `LANGUAGE`. People continue reading and replying in the WhatsApp Business app. Media-only messages are left for manual support.
 
 1. Use a release containing only the intended backend files. The existing production database is not baselined in Prisma migration history. With the verified production connection configured privately, run `node scripts/rollout-whatsapp-support.cjs` for a read-only preflight. After authorizing the additive schema change, run `node scripts/rollout-whatsapp-support.cjs --apply-whatsapp-support`. It creates only the three WhatsApp tables in one transaction, leaves existing application data and migration history alone, and refuses partial or unexpected schemas. Do not run `prisma migrate deploy` with historical migrations against this database. The bot remains off unless explicitly enabled.
