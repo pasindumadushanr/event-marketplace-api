@@ -2,7 +2,8 @@ import { BadRequestException } from '@nestjs/common';
 import { whatsappNumber } from '../vendor-business/public-contact';
 import { r2ObjectKey } from '../common/providers/r2-config';
 
-export function invitationContent(input: any, publish = false, birthday = false, classic = false) {
+export function invitationContent(input: any, publish = false, birthday = false, classic = false, roseGold = false) {
+  const photoOptional = classic || roseGold;
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new BadRequestException('Enter invitation details');
   const limits = {
@@ -79,7 +80,7 @@ export function invitationContent(input: any, publish = false, birthday = false,
       throw new BadRequestException('Add the recipient’s name and a birthday message in English and Sinhala before sharing');
     return result;
   }
-  if (classic) result.music = false;
+  if (photoOptional) result.music = false;
   if (result.rsvpPhone) {
     result.rsvpPhone = whatsappNumber(result.rsvpPhone);
     if (!result.rsvpPhone)
@@ -133,11 +134,11 @@ export function invitationContent(input: any, publish = false, birthday = false,
       'address',
       'mapUrl',
       'rsvpPhone',
-      ...(classic ? [] : ['couplePhoto']),
+      ...(photoOptional ? [] : ['couplePhoto']),
     ].some((k) => !result[k])
   )
     throw new BadRequestException(
-      classic
+      photoOptional
         ? 'Complete names, welcome, date/time, venue, address, map and RSVP number before publishing'
         : 'Complete names, welcome, date/time, venue, address, map, photo and RSVP number before publishing',
     );

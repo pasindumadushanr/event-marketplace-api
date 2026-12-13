@@ -119,6 +119,25 @@ describe('Invitation lifecycle and privacy', () => {
     await service.action(id, { action: 'publish', revision: review.revision, approved: true }, id);
     expect(await service.publicInvitation(row.slug)).toMatchObject({ templateId, content: draft });
   });
+  it('reviews and publishes W10 with editable wedding details and optional photos', async () => {
+    const draft = { ...content, couplePhoto: '', story: 'Please join us for dinner.' };
+    row = await service.create({ slug: 'rose-gold', templateId: 'W10', draft }, id);
+    await expect(service.publicInvitation(row.slug)).rejects.toThrow('Invitation not available');
+    const review = await service.action(id, { action: 'review', revision: 1 }, id);
+    const expected = { ...draft, music: false, rsvpPhone: '94771234567' };
+    expect(await service.review({ id, token: review.reviewToken })).toMatchObject({
+      templateId: 'W10', content: expected,
+    });
+    await service.action(id, { action: 'publish', revision: review.revision, approved: true }, id);
+    expect(await service.publicInvitation(row.slug)).toMatchObject({
+      templateId: 'W10', content: expected,
+    });
+    const photos = { couplePhoto: content.couplePhoto, gallery: [content.couplePhoto] };
+    const saved = await service.save(id, { revision: row.revision, draft: { ...draft, ...photos } }, id);
+    expect(saved.draft).toMatchObject({ ...expected, ...photos });
+    expect(() => invitationContent({ ...draft, mapUrl: '' }, true, false, false, true)).toThrow('before publishing');
+    expect(() => invitationContent(draft, true)).toThrow('photo');
+  });
   it.each(['W07', 'W08', 'W09'])('preserves %s family lines and verse, with or without a photo', async (templateId) => {
     const draft = { ...content, couplePhoto: '', familyOne: 'The Perera family', familyTwo: '', weddingVerse: 'Two hearts, one beginning.' };
     row = await service.create({ slug: 'classic-wedding', templateId, draft }, id);

@@ -16,7 +16,7 @@ const isBirthday = (templateId: unknown) => templateId === 'B01' || templateId =
 const isClassic = (templateId: unknown) =>
   templateId === 'W07' || templateId === 'W08' || templateId === 'W09';
 const contentFor = (input: unknown, templateId: string, publish = false) =>
-  invitationContent(input, publish, isBirthday(templateId), isClassic(templateId));
+  invitationContent(input, publish, isBirthday(templateId), isClassic(templateId), templateId === 'W10');
 const safeRow = (row: any) => {
   const { previewDigest: _digest, previewExpires: _expiry, ...safe } = row;
   return safe;
@@ -65,7 +65,7 @@ export class InvitationsService {
   }
   async create(body: any, actor: string) {
     const slug = invitationSlug(body?.slug);
-    if (!['W01', 'W02'].includes(body.templateId) && !isBirthday(body.templateId) && !isClassic(body.templateId))
+    if (!['W01', 'W02', 'W10'].includes(body.templateId) && !isBirthday(body.templateId) && !isClassic(body.templateId))
       throw new BadRequestException('Choose an available invitation template');
     const draft = contentFor(body?.draft, body.templateId);
     try {
