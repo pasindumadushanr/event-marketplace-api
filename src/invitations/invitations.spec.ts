@@ -119,6 +119,21 @@ describe('Invitation lifecycle and privacy', () => {
     await service.action(id, { action: 'publish', revision: review.revision, approved: true }, id);
     expect(await service.publicInvitation(row.slug)).toMatchObject({ templateId, content: draft });
   });
+  it.each(['W11'])('preserves the %s schedule and dress code through review and publication without a couple photo', async (templateId) => {
+    const draft = { ...content, couplePhoto: '', ceremonyLabel: 'Poruwa Ceremony', receptionAt: '17:00', dinnerAt: '19:00', dressCode: 'Garden formal' };
+    row = await service.create({ slug: 'lakeside-wedding', templateId, draft }, id);
+    await expect(service.publicInvitation(row.slug)).rejects.toThrow('Invitation not available');
+    await expect(service.save(id, { revision: 1, draft: { ...draft, receptionAt: '25:00' } }, id)).rejects.toThrow('valid reception or dinner time');
+    const saved = await service.save(id, { revision: 1, draft: { ...draft, dressCode: 'Soft pastels' } }, id);
+    const review = await service.action(id, { action: 'review', revision: saved.revision }, id);
+    expect(await service.review({ id, token: review.reviewToken })).toMatchObject({ templateId, content: { dressCode: 'Soft pastels' } });
+    await service.action(id, { action: 'publish', revision: review.revision, approved: true }, id);
+    expect(await service.publicInvitation(row.slug)).toMatchObject({
+      templateId,
+      content: { dressCode: 'Soft pastels', receptionAt: '17:00', dinnerAt: '19:00', couplePhoto: '', rsvpPhone: '94771234567', music: false },
+    });
+    expect(() => invitationContent(draft)).toThrow('Unknown invitation field');
+  });
   it('reviews and publishes W10 with editable wedding details and optional photos', async () => {
     const draft = { ...content, couplePhoto: '', story: 'Please join us for dinner.' };
     row = await service.create({ slug: 'rose-gold', templateId: 'W10', draft }, id);
