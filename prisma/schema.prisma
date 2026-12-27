@@ -7,6 +7,20 @@ generator client {
   provider = "prisma-client-js"
 }
 
+model DesignStudioMember {
+  userId String @id @db.Uuid
+}
+
+model DesignProject {
+  id String @id @default(uuid()) @db.Uuid
+  draft Json
+  revision Int @default(1)
+  createdBy String @db.Uuid
+  updatedBy String @db.Uuid
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+}
+
 model InvitationStudioMember {
   userId    String   @id @db.Uuid
   createdAt DateTime @default(now())
