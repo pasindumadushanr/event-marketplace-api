@@ -17,9 +17,11 @@ import {
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  ValidateBy,
   IsArray,
   IsDefined,
   IsIn,
+  IsOptional,
   IsInt,
   IsString,
   Max,
@@ -45,7 +47,9 @@ export class DesignAccess implements CanActivate {
     );
   }
 }
+const templates = ['Classic', 'Round', 'Square', 'Banquet'];
 class SeatingTable {
+  @IsOptional() @IsIn(templates) shape?: string;
   @IsString() @MaxLength(24) label!: string;
   @IsInt() @Min(1) @Max(20) capacity!: number;
   @IsArray()
@@ -54,7 +58,31 @@ class SeatingTable {
   @MaxLength(80, { each: true })
   names!: string[];
 }
+class HeaderSettings {
+  @IsInt() @Min(50) @Max(150) heading!: number;
+  @IsInt() @Min(50) @Max(150) names!: number;
+  @IsInt() @Min(50) @Max(150) details!: number;
+  @IsInt() @Min(50) @Max(200) spacing!: number;
+}
+class CrosswordEntry {
+  @IsString() @MaxLength(80) clue!: string;
+  @IsString() @MaxLength(30) answer!: string;
+}
+class Crossword {
+  @IsInt() @Min(0) @Max(9999) variant!: number;
+  @IsIn(['A4','A3']) paper!: string;
+  @IsArray() @ArrayMinSize(3) @ArrayMaxSize(12)
+  @IsObject({each:true}) @ValidateNested({each:true}) @Type(()=>CrosswordEntry)
+  entries!: CrosswordEntry[];
+}
 class Draft {
+  @IsOptional() @IsObject() @ValidateNested() @Type(()=>Crossword)
+  crossword?: Crossword;
+  @IsOptional() @IsIn(['peacock','balloon','wave']) artwork?: string;
+  @IsOptional() @IsInt() @Min(50) @Max(150) nameSize?: number;
+  @IsOptional() @IsObject() @ValidateNested() @Type(() => HeaderSettings)
+  header?: HeaderSettings;
+  @IsOptional() @IsIn(templates) template?: string;
   @IsString() @MaxLength(80) couple!: string;
   @IsString() @MaxLength(80) venue!: string;
   @IsString() @MaxLength(10) date!: string;
@@ -64,7 +92,16 @@ class Draft {
   @IsIn(['Draft', 'Proof sent', 'Approved', 'Printed', 'Delivered'])
   status!: string;
   @IsArray()
-  @ArrayMinSize(1)
+  @ValidateBy({
+    name: 'tablesForDesign',
+    validator: {
+      validate: (tables, args) => {
+        const {artwork,crossword}=args?.object as Draft;
+        return Array.isArray(tables) && !(artwork && crossword) &&
+          (artwork || crossword ? tables.length === 0 : tables.length > 0);
+      },
+    },
+  })
   @ArrayMaxSize(100)
   @ValidateNested({ each: true })
   @Type(() => SeatingTable)
@@ -87,7 +124,7 @@ export class DesignStudioController {
   @Header('Cache-Control', 'private, no-store')
   list() {
     return this.db
-      .$queryRaw`SELECT id, "updatedAt", draft->>'couple' AS couple, draft->>'date' AS date, draft->>'venue' AS venue, draft->>'theme' AS theme, draft->>'status' AS status, jsonb_array_length(draft->'tables') AS count FROM "DesignProject" ORDER BY "updatedAt" DESC`;
+      .$queryRaw`SELECT id, "updatedAt", (draft->>'crossword' IS NOT NULL) AS "isCrossword", draft->>'artwork' AS artwork, draft->>'couple' AS couple, draft->>'date' AS date, draft->>'venue' AS venue, draft->>'theme' AS theme, draft->>'status' AS status, jsonb_array_length(draft->'tables') AS count FROM "DesignProject" ORDER BY "updatedAt" DESC`;
   }
   @Get('projects/:id')
   @Header('Cache-Control', 'private, no-store')
