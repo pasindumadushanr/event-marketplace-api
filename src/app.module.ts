@@ -38,6 +38,7 @@ import { HealthController } from './health/health.controller';
 import { AdminActivityController } from './admin-activity/admin-activity.controller';
 import { PlatformSettingsModule } from './platform-settings/platform-settings.module';
 import { WhatsAppSupportModule } from './whatsapp-support/whatsapp-support.module';
+import { RdsBackupService } from './rds-backup.service';
 
 @Module({
   imports: [
@@ -86,6 +87,7 @@ import { WhatsAppSupportModule } from './whatsapp-support/whatsapp-support.modul
   controllers: [AppController, HealthController, AdminActivityController],
   providers: [
     AppService,
+    RdsBackupService,
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
