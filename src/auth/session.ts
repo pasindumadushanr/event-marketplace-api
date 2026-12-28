@@ -1,9 +1,9 @@
 import { UnauthorizedException } from '@nestjs/common';
-export function assertSession(payload: any, user: any) {
+export function assertSession(payload: any, user: any, expected: 'access' | 'studio' = 'access') {
   if (
     !user ||
     user.status !== 'ACTIVE' ||
-    payload?.type !== 'access' ||
+    payload?.type !== expected ||
     !Number.isInteger(payload.sv) ||
     payload.sv !== user.sessionVersion
   )

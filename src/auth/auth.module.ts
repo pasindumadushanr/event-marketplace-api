@@ -1,3 +1,4 @@
+import { StudioStaffController, StudioOtpController } from './studio-staff.controller';
 import { Module } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
@@ -23,7 +24,7 @@ import { GoogleLoginGuard } from './guards/google-login.guard';
       signOptions: { expiresIn: '7d' },
     }),
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, StudioStaffController, StudioOtpController],
   providers: [AuthService, JwtStrategy, GoogleStrategy, GoogleLoginGuard],
   exports: [AuthService],
 })

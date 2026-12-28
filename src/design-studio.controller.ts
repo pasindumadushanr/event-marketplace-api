@@ -40,6 +40,10 @@ export class DesignAccess implements CanActivate {
   async canActivate(ctx: ExecutionContext) {
     const user = ctx.switchToHttp().getRequest().user;
     const role = user?.role?.name;
+    if (role === 'CUSTOMER' && user.studio === 'design' && user.grantVersion) {
+      const grant = await this.db.studioGrant.findUnique({where:{userId:user.id}});
+      return !!grant?.design && grant.version === user.grantVersion;
+    }
     return (
       role === 'SUPER_ADMIN' ||
       (['ADMIN','INVITATION_STAFF'].includes(role) && !!user.id &&

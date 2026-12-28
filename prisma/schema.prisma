@@ -7,6 +7,15 @@ generator client {
   provider = "prisma-client-js"
 }
 
+model StudioGrant {
+  userId String @id @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  design Boolean
+  invitation Boolean
+  version String @default(uuid()) @db.Uuid
+  updatedAt DateTime @updatedAt
+}
+
 model DesignStudioMember {
   userId String @id @db.Uuid
 }
@@ -111,6 +120,7 @@ model Permission {
 }
 
 model User {
+  studioGrant StudioGrant?
   invitationStudioMembership InvitationStudioMember?
   id                 String     @id @default(uuid()) @db.Uuid
   firstName          String
