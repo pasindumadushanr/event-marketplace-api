@@ -83,6 +83,9 @@ class Crossword {
   entries!: CrosswordEntry[];
 }
 class TimelineTask {
+  @IsOptional() @IsIn(['section','note']) kind?: string;
+  @IsOptional() @IsString() @MaxLength(5) end?: string;
+  @IsOptional() @IsBoolean() highlight?: boolean;
   @IsString() @MaxLength(5) time!: string;
   @IsString() @MaxLength(100) activity!: string;
   @IsString() @MaxLength(80) lead!: string;
@@ -103,6 +106,7 @@ class PlanningEntry {
   @IsBoolean() done!: boolean;
 }
 class StudioDocument {
+  @IsOptional() @IsBoolean() manualOrder?: boolean;
   @IsOptional() @IsIn(['basic','lotus','lace','vine']) agendaDesign?: string;
   @IsIn(['Wedding Timeline','Wedding Agenda','Quotation','Invoice','Payment Receipt', ...plans]) kind!: string;
   @IsOptional() @IsUUID() weddingId?: string;
