@@ -23,6 +23,9 @@ import {
   IsIn,
   IsOptional,
   IsInt,
+  IsUUID,
+  ValidateIf,
+  IsBoolean,
   IsString,
   Max,
   MaxLength,
@@ -79,7 +82,51 @@ class Crossword {
   @IsObject({each:true}) @ValidateNested({each:true}) @Type(()=>CrosswordEntry)
   entries!: CrosswordEntry[];
 }
+class TimelineTask {
+  @IsString() @MaxLength(5) time!: string;
+  @IsString() @MaxLength(100) activity!: string;
+  @IsString() @MaxLength(80) lead!: string;
+  @IsString() @MaxLength(200) notes!: string;
+}
+class DocumentItem {
+  @IsString() @MaxLength(150) description!: string;
+  @IsString() @MaxLength(3) quantity!: string;
+  @IsString() @MaxLength(12) rate!: string;
+}
+const plans = ['Vendor Contact Sheet', 'Wedding Day Checklist', 'Team Duty Assignment',
+  'Emergency Contact Sheet', 'Photography Shot List', 'Wedding Budget Planner'];
+class PlanningEntry {
+  @IsString() @MaxLength(120) title!: string;
+  @IsString() @MaxLength(100) detail!: string;
+  @IsString() @MaxLength(100) value!: string;
+  @IsString() @MaxLength(180) note!: string;
+  @IsBoolean() done!: boolean;
+}
+class StudioDocument {
+  @IsOptional() @IsIn(['basic','lotus','lace','vine']) agendaDesign?: string;
+  @IsIn(['Wedding Timeline','Wedding Agenda','Quotation','Invoice','Payment Receipt', ...plans]) kind!: string;
+  @IsOptional() @IsUUID() weddingId?: string;
+  @ValidateIf((doc: StudioDocument) => plans.includes(doc.kind) || doc.entries !== undefined)
+  @ValidateBy({name:'planningEntries',validator:{validate:(rows,args)=>
+    plans.includes((args?.object as StudioDocument).kind)
+      ? Array.isArray(rows) && rows.length <= 80
+      : rows === undefined}})
+  @IsObject({each:true}) @ValidateNested({each:true}) @Type(()=>PlanningEntry)
+  entries?: PlanningEntry[];
+  @IsString() @MaxLength(40) number!: string;
+  @IsString() @MaxLength(40) source!: string;
+  @IsString() @MaxLength(10) issued!: string;
+  @IsString() @MaxLength(1000) notes!: string;
+  @IsString() @MaxLength(12) paid!: string;
+  @IsString() @MaxLength(60) method!: string;
+  @IsArray() @ArrayMaxSize(80) @IsObject({each:true}) @ValidateNested({each:true}) @Type(()=>TimelineTask)
+  tasks!: TimelineTask[];
+  @IsArray() @ArrayMaxSize(50) @IsObject({each:true}) @ValidateNested({each:true}) @Type(()=>DocumentItem)
+  items!: DocumentItem[];
+}
 class Draft {
+  @IsOptional() @IsObject() @ValidateNested() @Type(()=>StudioDocument)
+  doc?: StudioDocument;
   @IsOptional() @IsObject() @ValidateNested() @Type(()=>Crossword)
   crossword?: Crossword;
   @IsOptional() @IsIn(['peacock','balloon','wave']) artwork?: string;
@@ -93,6 +140,9 @@ class Draft {
   @IsString() @MaxLength(40) contact!: string;
   @IsIn(['Ivory', 'Rose', 'Sage']) theme!: string;
   @IsIn(['Auto', '3x2', '4x3', '5x3', '5x4', '6x4']) size!: string;
+  @IsOptional() @IsIn(['Landscape', 'Portrait']) orientation?: string;
+  @IsOptional() @IsInt() @Min(1) @Max(2000) faceCount?: number;
+  @IsOptional() @IsBoolean() hideGuestNames?: boolean;
   @IsIn(['Draft', 'Proof sent', 'Approved', 'Printed', 'Delivered'])
   status!: string;
   @IsArray()
@@ -100,9 +150,10 @@ class Draft {
     name: 'tablesForDesign',
     validator: {
       validate: (tables, args) => {
-        const {artwork,crossword}=args?.object as Draft;
-        return Array.isArray(tables) && !(artwork && crossword) &&
-          (artwork || crossword ? tables.length === 0 : tables.length > 0);
+        const { artwork, crossword, faceCount, doc } = args?.object as Draft;
+        const services = [artwork, crossword, faceCount, doc].filter(v => v != null).length;
+        return Array.isArray(tables) && services <= 1 &&
+          (services ? tables.length === 0 : tables.length > 0);
       },
     },
   })
@@ -128,7 +179,8 @@ export class DesignStudioController {
   @Header('Cache-Control', 'private, no-store')
   list() {
     return this.db
-      .$queryRaw`SELECT id, "updatedAt", (draft->>'crossword' IS NOT NULL) AS "isCrossword", draft->>'artwork' AS artwork, draft->>'couple' AS couple, draft->>'date' AS date, draft->>'venue' AS venue, draft->>'theme' AS theme, draft->>'status' AS status, jsonb_array_length(draft->'tables') AS count FROM "DesignProject" ORDER BY "updatedAt" DESC`;
+      .$queryRaw`SELECT id, "updatedAt", draft->'doc'->>'weddingId' AS "weddingId", draft->'doc'->>'kind' AS "docKind", draft->'doc'->>'number' AS "docNumber",
+        (draft->>'faceCount')::int AS "faceCount", (draft->>'crossword' IS NOT NULL) AS "isCrossword", draft->>'artwork' AS artwork, draft->>'couple' AS couple, draft->>'date' AS date, draft->>'venue' AS venue, draft->>'theme' AS theme, draft->>'status' AS status, jsonb_array_length(draft->'tables') AS count FROM "DesignProject" ORDER BY "updatedAt" DESC`;
   }
   @Get('projects/:id')
   @Header('Cache-Control', 'private, no-store')
