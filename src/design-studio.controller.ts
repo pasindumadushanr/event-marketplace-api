@@ -107,6 +107,8 @@ class PlanningEntry {
 }
 class StudioDocument {
   @IsOptional() @IsBoolean() manualOrder?: boolean;
+  @IsOptional() @IsBoolean() showLead?: boolean;
+  @IsOptional() @IsBoolean() showDetails?: boolean;
   @IsOptional() @IsIn(['basic','lotus','lace','vine']) agendaDesign?: string;
   @IsIn(['Wedding Timeline','Wedding Agenda','Quotation','Invoice','Payment Receipt', ...plans]) kind!: string;
   @IsOptional() @IsUUID() weddingId?: string;
