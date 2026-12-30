@@ -107,7 +107,9 @@ export class GuestController {
   constructor(private db: PrismaService) {}
   @Get('connect')
   @Header('Cache-Control', noCache)
-  @Header('Referrer-Policy', 'no-referrer')
+  // Keep the POST origin for CORS without forwarding the private query string.
+  @Header('Referrer-Policy', 'strict-origin')
+  @Header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://accounts.google.com")
   @Header('Content-Type', 'text/html; charset=utf-8')
   confirm() {
     return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">

@@ -39,6 +39,7 @@ async function bootstrap() {
     'https://luxeevents.fun',
     'https://www.luxeevents.fun',
     'http://localhost:3000',
+    'https://event-marketplace-api.onrender.com',
     process.env.FRONTEND_URL,
   ].filter(Boolean) as string[];
 
