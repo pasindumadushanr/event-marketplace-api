@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { InvitationsModule } from './invitations/invitations.module';
 import { DesignAccess, DesignStudioController } from './design-studio.controller';
+import { AlbumController, GuestController } from './memories.controller';
 import { ConfigModule } from '@nestjs/config';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'path';
@@ -85,7 +86,7 @@ import { RdsBackupService } from './rds-backup.service';
     NotificationsModule,
     PackageTemplatesModule,
   ],
-  controllers: [AppController, HealthController, AdminActivityController, DesignStudioController],
+  controllers: [AppController, HealthController, AdminActivityController, DesignStudioController, AlbumController, GuestController],
   providers: [
     DesignAccess,
     AppService,

@@ -1,0 +1,194 @@
+import {
+  S3Client,
+  PutObjectCommand,
+  HeadBucketCommand,
+} from '@aws-sdk/client-s3';
+import {
+  createCipheriv,
+  createDecipheriv,
+  randomBytes,
+  randomUUID,
+} from 'node:crypto';
+import { ServiceUnavailableException } from '@nestjs/common';
+
+const env = process.env;
+export function bucket() {
+  const Bucket = env.MEM_R2_PRIVATE_BUCKET;
+  const account = env.MEM_R2_ACCOUNT;
+  const accessKeyId = env.MEM_R2_KEY,
+    secretAccessKey = env.MEM_R2_SECRET;
+  if (
+    !Bucket ||
+    Bucket === env.R2_BUCKET_NAME ||
+    Bucket === env.R2_BUCKET ||
+    !account ||
+    !/^[a-f0-9]{32}$/.test(account) ||
+    !accessKeyId ||
+    !secretAccessKey
+  )
+    throw new ServiceUnavailableException(
+      'Configure a separate private R2 bucket first.',
+    );
+  return {
+    Bucket,
+    client: new S3Client({
+      region: 'auto',
+      endpoint: 'https://' + account + '.r2.cloudflarestorage.com',
+      credentials: { accessKeyId, secretAccessKey },
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+    }),
+  };
+}
+export async function checkBucket() {
+  const { Bucket, client } = bucket();
+  try {
+    await client.send(new HeadBucketCommand({ Bucket }));
+  } catch {
+    throw new ServiceUnavailableException(
+      'R2 bucket check failed. Check access.',
+    );
+  } finally {
+    client.destroy();
+  }
+}
+export function driveConfig() {
+  const {
+    MEM_GOOGLE_ID: client_id,
+    MEM_GOOGLE_SECRET: client_secret,
+    MEM_API_ORIGIN: origin,
+    MEM_TOKEN_KEY: key,
+  } = env;
+  if (
+    !client_id ||
+    !client_secret ||
+    !origin ||
+    !/^https:\/\/[^/]+$/.test(origin) ||
+    !key ||
+    !/^[a-f0-9]{64}$/i.test(key)
+  )
+    throw new ServiceUnavailableException(
+      'Configure Google Drive and the album encryption key first.',
+    );
+  return {
+    client_id,
+    client_secret,
+    origin,
+    key: Buffer.from(key, 'hex'),
+    redirect_uri: origin + '/memories/callback',
+  };
+}
+async function google(url: string, options: RequestInit) {
+  const r = await fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!r.ok) throw new Error('Drive unavailable');
+  return r.json();
+}
+function exchange(fields: Record<string, string>) {
+  const { client_id, client_secret } = driveConfig();
+  return google('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    body: new URLSearchParams({ client_id, client_secret, ...fields }),
+  });
+}
+export async function connect(id: string, code: string, code_verifier: string) {
+  const { key, redirect_uri } = driveConfig();
+  const auth = await exchange({
+    code,
+    code_verifier,
+    redirect_uri,
+    grant_type: 'authorization_code',
+  });
+  if (!auth.refresh_token) throw new Error('No offline permission');
+  const iv = randomBytes(12),
+    cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(id));
+  const credential = Buffer.concat([
+    iv,
+    cipher.update(auth.refresh_token, 'utf8'),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]).toString('base64');
+  const folder = await google(
+    'https://www.googleapis.com/drive/v3/files?fields=id',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + auth.access_token,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'Nakathata Memories · ' + id.slice(0, 8),
+        mimeType: 'application/vnd.google-apps.folder',
+      }),
+    },
+  );
+  if (!folder.id) throw new Error('Missing folder');
+  return { credential, folder: folder.id };
+}
+export async function store(
+  album: { id: string; storage: string; credential: string; folder: string },
+  type: string,
+  ext: string,
+  data: Buffer,
+) {
+  const name = randomUUID() + '.' + ext;
+  if (album.storage === 'r2') {
+    const { Bucket, client } = bucket();
+    try {
+      await client.send(
+        new PutObjectCommand({
+          Bucket,
+          Key: 'memories/' + album.id + '/' + name,
+          ContentType: type,
+          Body: data,
+        }),
+      );
+    } finally {
+      client.destroy();
+    }
+    return;
+  }
+  const raw = Buffer.from(album.credential, 'base64');
+  const decipher = createDecipheriv(
+    'aes-256-gcm',
+    driveConfig().key,
+    raw.subarray(0, 12),
+  );
+  decipher.setAAD(Buffer.from(album.id));
+  decipher.setAuthTag(raw.subarray(-16));
+  const refresh_token = Buffer.concat([
+    decipher.update(raw.subarray(12, -16)),
+    decipher.final(),
+  ]).toString();
+  const auth = await exchange({ refresh_token, grant_type: 'refresh_token' });
+  const boundary = randomUUID();
+  const body = Buffer.concat([
+    Buffer.from(
+      '--' +
+        boundary +
+        '\r\nContent-Type: application/json\r\n\r\n' +
+        JSON.stringify({ name, parents: [album.folder] }) +
+        '\r\n--' +
+        boundary +
+        '\r\nContent-Type: ' +
+        type +
+        '\r\n\r\n',
+    ),
+    data,
+    Buffer.from('\r\n--' + boundary + '--\r\n'),
+  ]);
+  const file = await google(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,size',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + auth.access_token,
+        'Content-Type': 'multipart/related; boundary=' + boundary,
+      },
+      body,
+    },
+  );
+  if (Number(file.size) !== data.length) throw new Error('Incomplete file');
+}

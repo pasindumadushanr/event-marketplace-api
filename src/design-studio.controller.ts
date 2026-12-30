@@ -110,7 +110,10 @@ class StudioDocument {
   @IsOptional() @IsBoolean() showLead?: boolean;
   @IsOptional() @IsBoolean() showDetails?: boolean;
   @IsOptional() @IsIn(['basic','lotus','lace','vine']) agendaDesign?: string;
-  @IsIn(['Wedding Timeline','Wedding Agenda','Quotation','Invoice','Payment Receipt', ...plans]) kind!: string;
+  @IsIn(['Wedding Timeline','Wedding Agenda','Quotation','Invoice','Payment Receipt','Nakathata Memories', ...plans]) kind!: string;
+  @ValidateIf((doc: StudioDocument) => doc.kind === 'Nakathata Memories' || doc.memoryStorage !== undefined)
+  @IsIn(['r2','drive']) memoryStorage?: string;
+  @IsOptional() @IsString() @MaxLength(180) memoryMessage?: string;
   @IsOptional() @IsUUID() weddingId?: string;
   @ValidateIf((doc: StudioDocument) => plans.includes(doc.kind) || doc.entries !== undefined)
   @ValidateBy({name:'planningEntries',validator:{validate:(rows,args)=>
