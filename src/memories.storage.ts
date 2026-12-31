@@ -1,6 +1,8 @@
 import {
   S3Client,
   PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
   HeadBucketCommand,
 } from '@aws-sdk/client-s3';
 import {
@@ -148,8 +150,18 @@ export async function store(
     } finally {
       client.destroy();
     }
-    return;
+    return 'memories/' + album.id + '/' + name;
   }
+  const auth = await driveAuth(album);
+  return uploadDrive(album.folder, auth.access_token, name, type, data);
+}
+type Source = {
+  id: string;
+  storage: string;
+  credential: string;
+  folder: string;
+};
+async function driveAuth(album: Source) {
   const raw = Buffer.from(album.credential, 'base64');
   const decipher = createDecipheriv(
     'aes-256-gcm',
@@ -162,14 +174,22 @@ export async function store(
     decipher.update(raw.subarray(12, -16)),
     decipher.final(),
   ]).toString();
-  const auth = await exchange({ refresh_token, grant_type: 'refresh_token' });
+  return exchange({ refresh_token, grant_type: 'refresh_token' });
+}
+async function uploadDrive(
+  folder: string,
+  token: string,
+  name: string,
+  type: string,
+  data: Buffer,
+): Promise<string> {
   const boundary = randomUUID();
   const body = Buffer.concat([
     Buffer.from(
       '--' +
         boundary +
         '\r\nContent-Type: application/json\r\n\r\n' +
-        JSON.stringify({ name, parents: [album.folder] }) +
+        JSON.stringify({ name, parents: [folder] }) +
         '\r\n--' +
         boundary +
         '\r\nContent-Type: ' +
@@ -184,11 +204,65 @@ export async function store(
     {
       method: 'POST',
       headers: {
-        Authorization: 'Bearer ' + auth.access_token,
+        Authorization: 'Bearer ' + token,
         'Content-Type': 'multipart/related; boundary=' + boundary,
       },
       body,
     },
   );
-  if (Number(file.size) !== data.length) throw new Error('Incomplete file');
+  if (!file.id || Number(file.size) !== data.length)
+    throw new Error('Incomplete file');
+  return file.id;
+}
+
+export async function mediaFile(
+  a: Source,
+  locator: string,
+  bytes: number,
+  remove = false,
+) {
+  if (a.storage === 'r2') {
+    if (!locator.startsWith('memories/' + a.id + '/'))
+      throw new Error('Invalid object');
+    const { Bucket, client } = bucket();
+    try {
+      const input = { Bucket, Key: locator };
+      if (remove) {
+        await client.send(new DeleteObjectCommand(input));
+        return;
+      }
+      const r = await client.send(new GetObjectCommand(input));
+      if (!r.Body || r.ContentLength !== bytes)
+        throw new Error('Changed object');
+      return Buffer.from(await r.Body.transformToByteArray());
+    } finally {
+      client.destroy();
+    }
+  }
+  const auth = await driveAuth(a);
+  const url =
+    'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(locator);
+  const headers = { Authorization: 'Bearer ' + auth.access_token };
+  const meta = await google(url + '?fields=parents,trashed,size', { headers });
+  if (
+    !meta.parents?.includes(a.folder) ||
+    meta.trashed ||
+    Number(meta.size) !== bytes
+  )
+    throw new Error('Changed file');
+  if (remove) {
+    await google(url, {
+      method: 'PATCH',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trashed: true }),
+    });
+    return;
+  }
+  const res = await fetch(url + '?alt=media', {
+    headers,
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!res.ok || Number(res.headers.get('content-length')) !== bytes)
+    throw new Error('Download failed');
+  return Buffer.from(await res.arrayBuffer());
 }

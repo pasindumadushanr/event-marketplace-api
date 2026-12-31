@@ -32,6 +32,12 @@ model DesignProject {
 }
 
 model MemoryAlbum {
+  settings Json @default("{}")
+  manager String? @unique
+  screen String? @unique
+  pin String?
+  revision Int @default(0)
+  items MemoryItem[]
   id String @id @db.Uuid
   project DesignProject @relation(fields:[id], references:[id], onDelete: NoAction, onUpdate: NoAction)
   storage String
@@ -43,6 +49,21 @@ model MemoryAlbum {
   credential String?
   bytes Int @default(0)
   files Int @default(0)
+}
+
+model MemoryItem {
+  id String @id @db.Uuid
+  album String @db.Uuid
+  parent MemoryAlbum @relation(fields:[album], references:[id], onDelete: NoAction, onUpdate: NoAction)
+  locator String?
+  mime String
+  bytes Int
+  author String @default("")
+  wish String @default("")
+  status String @default("pending")
+  favorite Boolean @default(false)
+  created DateTime @default(now()) @db.Timestamptz
+  @@index([album,created])
 }
 
 model InvitationStudioMember {

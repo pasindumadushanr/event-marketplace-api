@@ -10,23 +10,23 @@ import {
   Query,
   Res,
   Req,
-  UseInterceptors,
-  UploadedFile,
+  Body,
   NotFoundException,
   BadRequestException,
-  ServiceUnavailableException,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { settings } from './memories.gallery';
+import { defaults } from './memories.policy';
 import { randomBytes, createHash } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { DesignAccess } from './design-studio.controller';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { PrismaService } from './prisma/prisma.service';
-import { checkBucket, connect, driveConfig, store } from './memories.storage';
+import { checkBucket, connect, driveConfig } from './memories.storage';
 
 type Album = {
   id: string;
   storage: string;
+  settings: typeof defaults;
   token: string;
   active: boolean;
   files: number;
@@ -46,10 +46,11 @@ export class AlbumController {
   async status(@Param('id', ParseUUIDPipe) id: string) {
     const [a] = await this.db.$queryRaw<
       Album[]
-    >`SELECT id,storage,token,active,files,bytes,folder FROM "MemoryAlbum" WHERE id=${id}::uuid`;
+    >`SELECT id,storage,token,active,files,bytes,folder,settings,revision,(pin IS NOT NULL) AS locked FROM "MemoryAlbum" WHERE id=${id}::uuid`;
     return a
       ? {
           ...a,
+          settings: { ...defaults, ...a.settings },
           token: a.active ? a.token : undefined,
           folder: a.storage === 'r2' ? 'memories/' + id + '/' : a.folder,
         }
@@ -61,7 +62,26 @@ export class AlbumController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('action') action: string,
     @Query('storage') storage: string,
+    @Body() body: any,
   ) {
+    if (action === 'settings') {
+      await settings(this.db, id, body, true);
+      return this.status(id);
+    }
+    if (action === 'manager' || action === 'screen') {
+      const key = random();
+      const changed =
+        action === 'manager'
+          ? await this.db
+              .$executeRaw`UPDATE "MemoryAlbum" SET manager=${hash(key)} WHERE id=${id}::uuid`
+          : await this.db
+              .$executeRaw`UPDATE "MemoryAlbum" SET screen=${hash(key)} WHERE id=${id}::uuid AND active AND settings->>'slideshow'='true' AND settings->>'privacy' IN ('shared','moderated')`;
+      if (!changed)
+        throw new BadRequestException(
+          'Activate the album and save settings first.',
+        );
+      return { ...(await this.status(id)), issued: action + '-' + key };
+    }
     if (action === 'pause') {
       await this.db
         .$executeRaw`UPDATE "MemoryAlbum" SET active=false,setup=null WHERE id=${id}::uuid`;
@@ -109,7 +129,10 @@ export class GuestController {
   @Header('Cache-Control', noCache)
   // Keep the POST origin for CORS without forwarding the private query string.
   @Header('Referrer-Policy', 'strict-origin')
-  @Header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://accounts.google.com")
+  @Header(
+    'Content-Security-Policy',
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://accounts.google.com",
+  )
   @Header('Content-Type', 'text/html; charset=utf-8')
   confirm() {
     return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -182,53 +205,5 @@ export class GuestController {
     throw new BadRequestException(
       'Drive connection failed. Request a new link from the studio.',
     );
-  }
-
-  private token(header: string) {
-    if (!/^Album [\w-]{43}$/.test(header || '')) throw new NotFoundException();
-    return header.slice(6);
-  }
-  @Get()
-  @Header('Cache-Control', noCache)
-  async info(@Headers('authorization') header: string) {
-    const [row] = await this.db.$queryRaw<
-      any[]
-    >`SELECT draft->>'couple' AS couple,draft->>'date' AS date,draft#>>'{doc,memoryMessage}' AS message FROM "MemoryAlbum" JOIN "DesignProject" USING(id) WHERE active AND token=${this.token(header)}`;
-    if (!row) throw new NotFoundException();
-    return row;
-  }
-  @Post()
-  @UseInterceptors(
-    FileInterceptor('file', {
-      limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0 },
-    }),
-  )
-  async upload(
-    @Headers('authorization') header: string,
-    @UploadedFile() file: Express.Multer.File,
-  ) {
-    const token = this.token(header);
-    if (!file?.size) throw new BadRequestException('Choose a file.');
-    const { fileTypeFromBuffer } = await import('file-type');
-    const kind = await fileTypeFromBuffer(file.buffer).catch(() => null);
-    if (!kind || !['jpg', 'png', 'webp', 'mp4'].includes(kind.ext))
-      throw new BadRequestException('Use JPG, PNG, WebP or MP4.');
-    const [a] = await this.db.$queryRaw<
-      Album[]
-    >`UPDATE "MemoryAlbum" SET bytes=bytes+${file.size}::int,files=files+1 WHERE token=${token} AND active AND bytes+${file.size}<=104857600 AND files<500 RETURNING id,storage,credential,folder`;
-    if (!a)
-      throw new BadRequestException(
-        'Album closed or full. Contact the couple.',
-      );
-    try {
-      await store(a, kind.mime, kind.ext, file.buffer);
-    } catch {
-      await this.db
-        .$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes-${file.size}::int,files=files-1 WHERE id=${a.id}::uuid`;
-      throw new ServiceUnavailableException(
-        'Upload failed. Please try again later.',
-      );
-    }
-    return { ok: true };
   }
 }

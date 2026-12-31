@@ -1,0 +1,382 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Header,
+  Headers,
+  NotFoundException,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Res,
+  ServiceUnavailableException,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { createHash, randomUUID } from 'node:crypto';
+import { Throttle } from '@nestjs/throttler';
+import * as bcrypt from 'bcrypt';
+import type { Response } from 'express';
+import { PrismaService } from './prisma/prisma.service';
+import { mediaFile, store } from './memories.storage';
+import {
+  configure,
+  defaults,
+  open,
+  packages,
+  visible,
+  type Role,
+  type Options,
+} from './memories.policy';
+
+type Context = {
+  manager: string | null;
+  token: string;
+  id: string;
+  storage: string;
+  folder: string;
+  credential: string;
+  active: boolean;
+  settings: Options;
+  revision: number;
+  pin: string | null;
+  files: number;
+  bytes: number;
+  couple: string;
+  date: string;
+  message: string;
+  role: Role;
+};
+type Item = {
+  id: string;
+  mime: string;
+  status: string;
+  author: string;
+  favorite: boolean;
+  wish: string;
+  bytes: number;
+  locator: string;
+};
+const noCache = 'private, no-store';
+
+export async function settings(
+  db: PrismaService,
+  id: string,
+  body: any,
+  staff: boolean,
+  manager?: string,
+) {
+  const [a] = await db.$queryRaw<
+    Context[]
+  >`SELECT settings,revision,pin FROM "MemoryAlbum" WHERE id=${id}::uuid AND (${staff} OR manager=${manager ?? ''})`;
+  if (!a || a.revision !== body?.revision)
+    throw new BadRequestException('Settings changed. Refresh before saving.');
+  const next = configure({ ...defaults, ...a.settings }, body.options, staff);
+  let pin = a.pin;
+  if (body.pin !== undefined) {
+    if (typeof body.pin !== 'string' || (body.pin && !/^\d{6}$/.test(body.pin)))
+      throw new BadRequestException('Use six digits for the gallery PIN.');
+    pin = body.pin ? await bcrypt.hash(body.pin, 10) : null;
+  }
+  const changed =
+    await db.$executeRaw`UPDATE "MemoryAlbum" SET settings=${JSON.stringify(next)}::jsonb,pin=${pin},revision=revision+1,screen=CASE WHEN ${next.slideshow} THEN screen ELSE NULL END WHERE id=${id}::uuid AND revision=${a.revision} AND (${staff} OR manager=${manager ?? ''})`;
+  if (!changed) throw new BadRequestException('Refresh before saving.');
+  return { ok: true };
+}
+function digest(header: string) {
+  return createHash('sha256').update(header.split(' ')[1]).digest('base64url');
+}
+@Controller('memories')
+export class GalleryController {
+  constructor(private db: PrismaService) {}
+  private async context(header: string, gallery = false) {
+    const match = /^(Album|Manager|Screen) ([\w-]{43})(?: (\d{6}))?$/.exec(
+      header || '',
+    );
+    if (!match) throw new NotFoundException();
+    const role = match[1] as Role;
+    const key = role === 'Album' ? match[2] : digest(header);
+    const [a] = await this.db.$queryRaw<
+      Context[]
+    >`SELECT a.*,draft->>'couple' AS couple,draft->>'date' AS date,draft#>>'{doc,memoryMessage}' AS message FROM "MemoryAlbum" a JOIN "DesignProject" USING(id)
+  WHERE (${role}='Album' AND token=${key}) OR (${role}='Manager' AND manager=${key}) OR (${role}='Screen' AND screen=${key})`;
+    if (!a) throw new NotFoundException();
+    a.role = role;
+    a.settings = { ...defaults, ...a.settings };
+    if (role !== 'Manager' && (!a.active || !open(a.settings)))
+      throw new NotFoundException('Album is closed.');
+    if (
+      role === 'Screen' &&
+      (!a.settings.slideshow || a.settings.privacy === 'private')
+    )
+      throw new NotFoundException();
+    if (
+      gallery &&
+      role === 'Album' &&
+      (a.settings.privacy === 'private' ||
+        (a.pin && (!match[3] || !(await bcrypt.compare(match[3], a.pin)))))
+    )
+      throw new ForbiddenException('Gallery locked. Check the PIN.');
+    return a;
+  }
+  @Get()
+  @Header('Cache-Control', noCache)
+  async info(@Headers('authorization') h: string) {
+    const ctx = await this.context(h);
+    const {
+      role,
+      couple,
+      date,
+      message,
+      settings: s,
+      files,
+      bytes,
+      active,
+      pin,
+    } = ctx;
+    return {
+      role,
+      couple,
+      date,
+      message,
+      options:
+        role === 'Manager'
+          ? s
+          : { ...s, cover: role === 'Screen' ? '' : s.cover },
+      limits: packages[s.plan],
+      locked: !!pin,
+      ...(role === 'Manager' && {
+        files,
+        bytes,
+        active,
+        revision: ctx.revision,
+        guest: ctx.token,
+      }),
+    };
+  }
+  @Post('settings')
+  async update(@Headers('authorization') h: string, @Body() body: any) {
+    const a = await this.context(h);
+    if (a.role !== 'Manager') throw new ForbiddenException();
+    return settings(this.db, a.id, body, false, digest(h));
+  }
+  @Get('gallery')
+  @Header('Cache-Control', noCache)
+  async list(@Headers('authorization') h: string) {
+    const a = await this.context(h, true);
+    const items = await this.db.$queryRaw<
+      Item[]
+    >`SELECT id,mime,status,author,wish,favorite,bytes FROM "MemoryItem" WHERE album=${a.id}::uuid AND status!='removed' ORDER BY created DESC`;
+    return items
+      .filter((item) => visible(a.settings, a.role, item))
+      .map(({ status, favorite, ...rest }) =>
+        a.role === 'Manager' ? { ...rest, status, favorite } : rest,
+      );
+  }
+
+  @Get('file/:id')
+  @Throttle({ default: { limit: 300, ttl: 60000 } })
+  async file(
+    @Headers('authorization') h: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('mode') mode: string,
+    @Res() res: Response,
+  ) {
+    const a = await this.context(h, mode !== 'cover');
+    const [item] = await this.db.$queryRaw<
+      Item[]
+    >`SELECT * FROM "MemoryItem" WHERE album=${a.id}::uuid AND id=${id}::uuid`;
+    if (
+      !item?.locator ||
+      item.status === 'removed' ||
+      (mode === 'cover'
+        ? a.settings.cover !== id ||
+          item.status !== 'approved' ||
+          !item.mime.startsWith('image/') ||
+          a.role === 'Screen'
+        : !visible(a.settings, a.role, item))
+    )
+      throw new NotFoundException();
+    if (
+      mode === 'download' &&
+      a.role !== 'Manager' &&
+      (!a.settings.downloads || a.role === 'Screen')
+    )
+      throw new ForbiddenException();
+    try {
+      const data = await mediaFile(a, item.locator, item.bytes);
+      if (!data) throw new Error();
+      res
+        .set({
+          'Cache-Control': noCache,
+          'Content-Type': item.mime,
+          'Content-Disposition': mode === 'download' ? 'attachment' : 'inline',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+        })
+        .send(data);
+    } catch {
+      throw new ServiceUnavailableException('File unavailable.');
+    }
+  }
+  @Post('item/:id/:action')
+  async edit(
+    @Headers('authorization') h: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('action') action: string,
+  ) {
+    const a = await this.context(h);
+    if (a.role !== 'Manager') throw new ForbiddenException();
+    const item = await this.db.$transaction(async (tx) => {
+      const [valid] = await tx.$queryRaw<
+        { id: string }[]
+      >`SELECT id FROM "MemoryAlbum" WHERE id=${a.id}::uuid AND manager=${digest(h)} FOR UPDATE`;
+      if (!valid) throw new ForbiddenException();
+      const [i] = await tx.$queryRaw<
+        Item[]
+      >`SELECT * FROM "MemoryItem" WHERE album=${a.id}::uuid AND id=${id}::uuid AND status!='removed'`;
+      if (!i) throw new NotFoundException();
+      if (action === 'cover' || action === 'uncover') {
+        if (
+          action === 'cover' &&
+          (!i.mime.startsWith('image/') || i.status !== 'approved')
+        )
+          throw new BadRequestException('Approve a photo first.');
+        await tx.$executeRaw`UPDATE "MemoryAlbum" SET settings=settings||${JSON.stringify({ cover: action === 'cover' ? id : '' })}::jsonb,revision=revision+1 WHERE id=${a.id}::uuid`;
+      } else if (action === 'favorite') {
+        await tx.$executeRaw`UPDATE "MemoryItem" SET favorite=NOT favorite WHERE id=${id}::uuid`;
+      } else if (['approved', 'hidden', 'removed'].includes(action)) {
+        await tx.$executeRaw`UPDATE "MemoryItem" SET status=${action} WHERE id=${id}::uuid`;
+        if (action !== 'approved')
+          await tx.$executeRaw`UPDATE "MemoryAlbum" SET settings=settings-'cover',revision=revision+1 WHERE id=${a.id}::uuid AND settings->>'cover'=${id}`;
+      } else throw new BadRequestException();
+      return i;
+    });
+    if (action === 'removed') {
+      try {
+        if (item.locator) await mediaFile(a, item.locator, item.bytes, true);
+        await this.db.$transaction(async (tx) => {
+          await tx.$executeRaw`UPDATE "MemoryItem" SET author='',wish='',locator=null WHERE id=${id}::uuid`;
+          await tx.$executeRaw`UPDATE "MemoryAlbum" SET files=files-1,bytes=bytes-${item.bytes}::int WHERE id=${a.id}::uuid`;
+        });
+      } catch {
+        throw new ServiceUnavailableException(
+          'Removed from gallery. Studio must check storage cleanup.',
+        );
+      }
+    }
+    return { ok: true };
+  }
+  @Post('wish')
+  async wish(@Headers('authorization') h: string, @Body() body: any) {
+    const a = await this.context(h);
+    if (
+      !a.settings.wishes ||
+      typeof body?.wish !== 'string' ||
+      !body.wish.trim() ||
+      body.wish.length > 500
+    )
+      throw new BadRequestException('Check wish.');
+    return this.add(a, body.name, body.wish.trim());
+  }
+  @Post()
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 30 * 1048576, files: 1, fields: 1, fieldSize: 512 },
+    }),
+  )
+  async upload(
+    @Headers('authorization') h: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Body('name') name: string,
+  ) {
+    const a = await this.context(h);
+    if (!file?.size || file.size > packages[a.settings.plan].file * 1048576)
+      throw new BadRequestException('Check file size.');
+    const { fileTypeFromBuffer } = await import('file-type');
+    const kind = await fileTypeFromBuffer(file.buffer).catch(() => null);
+    if (a.role === 'Manager') {
+      if (
+        !kind ||
+        !['jpg', 'png', 'webp'].includes(kind.ext) ||
+        file.size > 5242880
+      )
+        throw new BadRequestException('Choose a JPG, PNG or WebP up to 5 MB.');
+      return this.add(
+        a,
+        '',
+        '',
+        { type: kind.mime, ext: kind.ext, data: file.buffer },
+        true,
+      );
+    }
+    if (
+      !kind ||
+      !(kind.ext === 'mp4'
+        ? a.settings.videos
+        : a.settings.photos && ['jpg', 'png', 'webp'].includes(kind.ext))
+    )
+      throw new BadRequestException('File type not enabled.');
+    return this.add(a, name, '', {
+      type: kind.mime,
+      ext: kind.ext,
+      data: file.buffer,
+    });
+  }
+  private async add(
+    a: Context,
+    name: unknown,
+    wish: string,
+    file?: { type: string; ext: string; data: Buffer },
+    cover = false,
+  ) {
+    if (cover ? a.role !== 'Manager' : a.role !== 'Album' || a.settings.paused)
+      throw new ForbiddenException('Uploads paused.');
+    const author =
+      a.settings.names === 'anonymous' || typeof name !== 'string'
+        ? ''
+        : name.trim();
+    if (
+      author.length > 60 ||
+      (!cover && !author && a.settings.names === 'required')
+    )
+      throw new BadRequestException('Check guest name.');
+    const size = file?.data.length || 0,
+      limits = packages[a.settings.plan];
+    const reserved = await this.db
+      .$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes+${size}::int,files=files+1 WHERE id=${a.id}::uuid AND active AND revision=${a.revision} AND bytes+${size}::int<=${limits.mb * 1048576} AND files<${limits.items}`;
+    if (!reserved)
+      throw new BadRequestException(
+        'Album changed, closed or full. Refresh or contact the couple.',
+      );
+    let locator: string | null = null;
+    try {
+      if (file) locator = await store(a, file.type, file.ext, file.data);
+      const status = cover
+        ? 'approved'
+        : a.settings.privacy === 'shared'
+          ? 'shared'
+          : 'pending';
+      const id = randomUUID();
+      await this.db.$transaction(async (tx) => {
+        if (cover) {
+          const updated =
+            await tx.$executeRaw`UPDATE "MemoryAlbum" SET settings=settings||${JSON.stringify({ cover: id })}::jsonb,revision=revision+1 WHERE id=${a.id}::uuid AND revision=${a.revision} AND manager=${a.manager}`;
+          if (!updated) throw new Error('Refresh album');
+        }
+        await tx.$executeRaw`INSERT INTO "MemoryItem"(id,album,locator,mime,bytes,author,wish,status) VALUES(${id}::uuid,${a.id}::uuid,${locator},${file?.type ?? 'text/plain'},${size},${author},${wish},${status})`;
+      });
+    } catch {
+      if (locator)
+        await mediaFile(a, locator, size, true).catch(() => undefined);
+      await this.db
+        .$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes-${size}::int,files=files-1 WHERE id=${a.id}::uuid`;
+      throw new ServiceUnavailableException('Upload failed. Please retry.');
+    }
+    return { ok: true };
+  }
+}
