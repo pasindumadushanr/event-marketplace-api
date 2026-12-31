@@ -1,3 +1,4 @@
+import { drivePage, drivePolicy } from './memories.drive-page';
 import {
   Controller,
   Get,
@@ -11,7 +12,6 @@ import {
   Res,
   Req,
   Body,
-  NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
 import { settings } from './memories.gallery';
@@ -131,30 +131,28 @@ export class GuestController {
   @Header('Referrer-Policy', 'strict-origin')
   @Header(
     'Content-Security-Policy',
-    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://accounts.google.com",
+    drivePolicy + "; form-action 'self' https://accounts.google.com",
   )
   @Header('Content-Type', 'text/html; charset=utf-8')
   confirm() {
-    return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-      <title>Nakathata Memories</title>
-      <main style="max-width:28rem;margin:12vh auto;padding:2rem;font:18px/1.6 system-ui;color:#543429">
-      <h1>Nakathata Memories</h1>
-      <p>Connect your Google Drive so we can save wedding uploads in a new folder.
-      These files use your Drive storage. Guests cannot browse your Drive.</p>
-      <form method="post"><button style="padding:1rem;background:#803d52;color:white;border:0;border-radius:12px;font-size:1rem">Continue to Google</button></form></main>`;
+    return drivePage('connect');
   }
   @Post('connect')
   async start(@Query('key') key: string, @Res() res: Response) {
-    if (typeof key !== 'string') throw new NotFoundException();
+    res.set({
+      'Cache-Control': noCache,
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': drivePolicy,
+    });
+    if (typeof key !== 'string')
+      return res.status(400).type('html').send(drivePage('expired'));
     const { client_id, redirect_uri } = driveConfig();
     const state = random(),
       verifier = random();
     const changed = await this.db
       .$executeRaw`UPDATE "MemoryAlbum" SET setup=${hash(state)} WHERE setup=${hash(key)} AND expires>now() AND folder IS NULL`;
     if (!changed)
-      throw new BadRequestException(
-        'Link used or expired. Ask the studio for a new one.',
-      );
+      return res.status(400).type('html').send(drivePage('expired'));
     res.cookie('mem_pkce', verifier, {
       httpOnly: true,
       secure: true,
@@ -181,29 +179,34 @@ export class GuestController {
   }
   @Get('callback')
   @Header('Cache-Control', noCache)
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  @Header('Referrer-Policy', 'no-referrer')
+  @Header('Content-Security-Policy', drivePolicy)
   async callback(
+    @Res({ passthrough: true }) res: Response,
     @Query('state') state: string,
     @Query('code') code: string,
     @Req() req: Request,
   ) {
+    const fail = (step: 'failed' | 'expired') => {
+      res.status(400);
+      return drivePage(step);
+    };
     const verifier = req.headers.cookie?.match(
       /(?:^|;\s*)mem_pkce=([\w-]+)/,
     )?.[1];
     if (!verifier || typeof state !== 'string' || typeof code !== 'string')
-      throw new BadRequestException('Drive not connected.');
+      return fail('failed');
     const [a] = await this.db.$queryRaw<
       Album[]
     >`SELECT id FROM "MemoryAlbum" WHERE setup=${hash(state)} AND expires>now() AND folder IS NULL`;
-    if (!a) throw new BadRequestException('Link expired.');
+    if (!a) return fail('expired');
     try {
       const { credential, folder } = await connect(a.id, code, verifier);
       const updated = await this.db
         .$executeRaw`UPDATE "MemoryAlbum" SET setup=null,credential=${credential},folder=${folder} WHERE id=${a.id}::uuid AND setup=${hash(state)} AND expires>now()`;
-      if (updated)
-        return 'Drive connected. Tell Nakathata Studio to activate your QR code.';
+      if (updated) return drivePage('connected');
     } catch {}
-    throw new BadRequestException(
-      'Drive connection failed. Request a new link from the studio.',
-    );
+    return fail('failed');
   }
 }
