@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Nakathata %i releases
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+Unit=nakathata@%i.service
+
+[Install]
+WantedBy=timers.target

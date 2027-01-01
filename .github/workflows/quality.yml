@@ -1,7 +1,7 @@
 name: Backend checks
 on:
   push:
-    branches: [main]
+    branches: [main, release/studio-cover-20270101, ci/lightsail-phase5]
   pull_request:
 permissions:
   contents: read
@@ -19,3 +19,37 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:critical
+      - run: npx --no-install jest --runInBand memories
+
+  image:
+    needs: checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/studio-cover-20270101' && vars.LIGHTSAIL_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: lightsail-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/pasindumadushanr/event-marketplace-api
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build release from the tested revision
+        run: |
+          docker build --pull --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t "$IMAGE:$GITHUB_SHA" .
+      - name: Publish only if this commit is still the branch head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+          if [ "$current" != "$GITHUB_SHA" ]; then exit 0; fi
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:production"
+          docker push "$IMAGE:production"

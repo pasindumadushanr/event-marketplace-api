@@ -1,0 +1,10 @@
+[Unit]
+Description=Nakathata %i release check
+After=docker.service network-online.target
+Requires=docker.service
+ConditionPathExists=/etc/nakathata/%i.enabled
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/nakathata/deploy.sh %i
+TimeoutStartSec=15min
