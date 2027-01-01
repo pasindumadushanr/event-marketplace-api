@@ -1,5 +1,12 @@
 import { configure, defaults, open, visible } from './memories.policy';
 describe('Memory privacy', () => {
+  it('allows only staff to set supported QR print formats', () => {
+    for (let layout = 0; layout <= 7; layout++) {
+      expect(configure(defaults, { layout }, true).layout).toBe(layout);
+      expect(() => configure(defaults, { layout }, false)).toThrow();
+    }
+    expect(() => configure(defaults, { layout: 8 }, true)).toThrow();
+  });
   const photo = { status: 'approved', mime: 'image/png' };
   const shared = { ...defaults, privacy: 'shared', slideshow: true };
   const moderated = { ...shared, privacy: 'moderated' };

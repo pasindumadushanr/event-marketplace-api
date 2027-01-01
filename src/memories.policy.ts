@@ -55,7 +55,7 @@ export function configure(
     if (
       typeof defaults[k] !== typeof v ||
       (Object.hasOwn(choices, k) && !choices[k].includes(v)) ||
-      (k === 'layout' && ![0, 1, 2].includes(v)) ||
+      (k === 'layout' && ![0, 1, 2, 3, 4, 5, 6, 7].includes(v)) ||
       (k === 'thanks' && v.length > 180) ||
       (['opens', 'closes'].includes(k) &&
         v !== '' &&
