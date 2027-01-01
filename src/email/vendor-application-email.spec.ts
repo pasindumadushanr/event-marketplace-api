@@ -189,11 +189,13 @@ describe('Vendor application admin email', () => {
       'admineventmarketplace@gmail.com',
     );
   });
-  it('keeps incomplete profiles out of the review queue', async () => {
-    db.business.findFirst.mockResolvedValue({ ...application, coverImage: '' });
-    await expect(service.submitProfileReview('vendor-1')).rejects.toMatchObject({ status: 400 });
-    expect(db.business.updateMany).not.toHaveBeenCalled();
-    expect(provider.sendMail).not.toHaveBeenCalled();
+  it('queues a basic registration without optional content or preview', async () => {
+    db.business.findFirst.mockResolvedValue({ ...application, logo:null, coverImage:null,
+      city:null, address:null, description:null, profileSettings:null });
+    await expect(service.submitProfileReview('vendor-1')).resolves.toMatchObject({vendorStatus:'UNDER_REVIEW'});
+    expect(db.business.updateMany.mock.calls[0][0].data).toMatchObject({
+      status:'INACTIVE', vendorStatus:'UNDER_REVIEW',
+    });
   });
   it('escapes vendor content and uses the configured frontend origin', async () => {
     process.env.FRONTEND_URL = 'https://nakathata.lk/some-path';

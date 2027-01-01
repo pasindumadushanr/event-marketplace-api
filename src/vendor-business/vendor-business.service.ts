@@ -12,7 +12,7 @@ import { readCategories } from '../business-categories/category-reader';
 import { isAvailabilityDate, mergeProfileSettings, normalizeVendorCardCover, vendorAvailabilityFields } from './profile-settings';
 import { coordinates } from '../discovery/geo';
 import { validatePublicContact } from './public-contact';
-import { profileIsComplete, profileReviewDigest, reviewRelations } from './profile-review';
+import { profileReviewDigest, reviewRelations } from './profile-review';
 import { deliverSubmissionNotification } from './submission-notification';
 import {
   businessCategoryIds,
@@ -251,8 +251,6 @@ export class VendorBusinessService {
           (['UNDER_REVIEW', 'APPROVED'].includes(current.vendorStatus) &&
            settings.profileReviewDigest === digest))
         throw new ConflictException('This profile cannot be submitted again right now');
-      if (!profileIsComplete(current))
-        throw new BadRequestException('Complete your required profile details before submitting');
       const changed = await tx.business.updateMany({
         where: { id: current.id, vendorStatus: current.vendorStatus, updatedAt: current.updatedAt },
         data: {
@@ -283,7 +281,7 @@ export class VendorBusinessService {
     if (!['NEEDS_INFO', 'REJECTED'].includes(business.vendorStatus))
       throw new ConflictException('Only profiles needing changes can use this form');
     await this.updateMyBusiness(vendorId, data);
-    return { message: 'Changes saved. Preview your profile before submitting for review.' };
+    return { message: 'Changes saved. You can now send your profile for approval.' };
   }
 
   async getOnboardingStatus(vendorId: string) {
@@ -395,10 +393,6 @@ export class VendorBusinessService {
     });
     if (!vendor?.emailVerified)
       throw new ForbiddenException('Verify your email before publishing');
-    if (!profileIsComplete(business))
-      throw new BadRequestException(
-        'Complete your business details, photos, contact, location and booking policy before publishing',
-      );
     if (business.profileSettings?.profileReviewDigest &&
         business.profileSettings.profileReviewDigest !== profileReviewDigest(business))
       throw new ConflictException('Your profile changed after review. Submit it for review again.');

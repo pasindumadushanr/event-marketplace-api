@@ -1,4 +1,4 @@
-import { profileIsComplete, profileReviewDigest, reviewRelations } from '../vendor-business/profile-review';
+import { profileReviewDigest, reviewRelations } from '../vendor-business/profile-review';
 import {
   BadRequestException,
   Injectable,
@@ -348,8 +348,6 @@ export class AdminApprovalsService {
       if (status === 'APPROVED') {
         if (business.vendor?.status !== 'ACTIVE' || !business.vendor.emailVerified)
           throw new BadRequestException('The vendor account must be active and its email verified before publication.');
-        if (!profileIsComplete(business))
-          throw new BadRequestException('Required profile details are missing. Request changes before publishing.');
         const digest = (business.profileSettings as any)?.profileReviewDigest;
         if (!digest)
           throw new ConflictException('Ask the vendor to submit their current profile for review before publishing.');

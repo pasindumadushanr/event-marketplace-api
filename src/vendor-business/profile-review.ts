@@ -24,11 +24,3 @@ export function profileReviewDigest(business: any): string {
   const data = JSON.parse(JSON.stringify([fields.map(key => business[key]), settings]));
   return createHash('sha256').update(JSON.stringify(sort(data))).digest('hex');
 }
-
-export function profileIsComplete(business: any) {
-  return [
-    business.name, business.description, business.logo, business.coverImage,
-    business.phone, business.email, business.address, business.city,
-    business.profileSettings?.policies?.bookingPolicy,
-  ].every((value) => typeof value === 'string' && value.trim());
-}

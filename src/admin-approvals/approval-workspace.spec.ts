@@ -290,8 +290,14 @@ describe('Review decisions, privacy and notifications', () => {
     expect(provider.sendMail.mock.calls[1][0].html).not.toContain('Your page is now live');
     expect(business.status).toBe('INACTIVE');
   });
+  it('publishes a basic submitted listing immediately on admin approval', async () => {
+    const { service, business } = fixture();
+    Object.assign(business, {logo:null, coverImage:null, description:null, city:null, address:null, profileSettings:{}});
+    business.profileSettings.profileReviewDigest = profileReviewDigest(business);
+    await service.approveApplication('b', actor, business.submittedAt.toISOString());
+    expect(business).toMatchObject({vendorStatus:'APPROVED',status:'ACTIVE'});
+  });
   it.each([
-    ['missing required details', (business) => { business.logo = ''; }, 400],
     ['unverified email', (business) => { business.vendor.emailVerified = false; }, 400],
     ['missing review snapshot', (business) => { delete business.profileSettings.profileReviewDigest; }, 409],
     ['outdated review timestamp', (business) => { business.submittedAt = new Date(); }, 409],
