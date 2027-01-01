@@ -281,7 +281,7 @@ export class GalleryController {
       body.wish.length > 500
     )
       throw new BadRequestException('Check wish.');
-    return this.add(a, body.name, body.wish.trim());
+    return add(this.db, a, body.name, body.wish.trim());
   }
   @Post()
   @UseInterceptors(
@@ -297,23 +297,11 @@ export class GalleryController {
     const a = await this.context(h);
     if (!file?.size || file.size > packages[a.settings.plan].file * 1048576)
       throw new BadRequestException('Check file size.');
+    if (a.role === 'Manager') {
+      return saveCover(this.db, a, file);
+    }
     const { fileTypeFromBuffer } = await import('file-type');
     const kind = await fileTypeFromBuffer(file.buffer).catch(() => null);
-    if (a.role === 'Manager') {
-      if (
-        !kind ||
-        !['jpg', 'png', 'webp'].includes(kind.ext) ||
-        file.size > 5242880
-      )
-        throw new BadRequestException('Choose a JPG, PNG or WebP up to 5 MB.');
-      return this.add(
-        a,
-        '',
-        '',
-        { type: kind.mime, ext: kind.ext, data: file.buffer },
-        true,
-      );
-    }
     if (
       !kind ||
       !(kind.ext === 'mp4'
@@ -321,62 +309,100 @@ export class GalleryController {
         : a.settings.photos && ['jpg', 'png', 'webp'].includes(kind.ext))
     )
       throw new BadRequestException('File type not enabled.');
-    return this.add(a, name, '', {
+    return add(this.db, a, name, '', {
       type: kind.mime,
       ext: kind.ext,
       data: file.buffer,
     });
   }
-  private async add(
-    a: Context,
-    name: unknown,
-    wish: string,
-    file?: { type: string; ext: string; data: Buffer },
-    cover = false,
-  ) {
-    if (cover ? a.role !== 'Manager' : a.role !== 'Album' || a.settings.paused)
-      throw new ForbiddenException('Uploads paused.');
-    const author =
-      a.settings.names === 'anonymous' || typeof name !== 'string'
-        ? ''
-        : name.trim();
-    if (
-      author.length > 60 ||
-      (!cover && !author && a.settings.names === 'required')
-    )
-      throw new BadRequestException('Check guest name.');
-    const size = file?.data.length || 0,
-      limits = packages[a.settings.plan];
-    const reserved = await this.db
-      .$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes+${size}::int,files=files+1 WHERE id=${a.id}::uuid AND active AND revision=${a.revision} AND bytes+${size}::int<=${limits.mb * 1048576} AND files<${limits.items}`;
-    if (!reserved)
-      throw new BadRequestException(
-        'Album changed, closed or full. Refresh or contact the couple.',
-      );
-    let locator: string | null = null;
-    try {
-      if (file) locator = await store(a, file.type, file.ext, file.data);
-      const status = cover
-        ? 'approved'
-        : a.settings.privacy === 'shared'
-          ? 'shared'
-          : 'pending';
-      const id = randomUUID();
-      await this.db.$transaction(async (tx) => {
-        if (cover) {
-          const updated =
-            await tx.$executeRaw`UPDATE "MemoryAlbum" SET settings=settings||${JSON.stringify({ cover: id })}::jsonb,revision=revision+1 WHERE id=${a.id}::uuid AND revision=${a.revision} AND manager=${a.manager}`;
-          if (!updated) throw new Error('Refresh album');
-        }
-        await tx.$executeRaw`INSERT INTO "MemoryItem"(id,album,locator,mime,bytes,author,wish,status) VALUES(${id}::uuid,${a.id}::uuid,${locator},${file?.type ?? 'text/plain'},${size},${author},${wish},${status})`;
-      });
-    } catch {
-      if (locator)
-        await mediaFile(a, locator, size, true).catch(() => undefined);
-      await this.db
-        .$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes-${size}::int,files=files-1 WHERE id=${a.id}::uuid`;
-      throw new ServiceUnavailableException('Upload failed. Please retry.');
-    }
-    return { ok: true };
+}
+
+export async function studioCover(
+  db: PrismaService,
+  id: string,
+  revision: string,
+  file: Express.Multer.File,
+) {
+  const [a] = await db.$queryRaw<
+    Context[]
+  >`SELECT id, storage, folder, credential, active, settings, revision, manager FROM "MemoryAlbum" WHERE id=${id}::uuid`;
+  if (!a?.active || String(a.revision) !== revision)
+    throw new BadRequestException(
+      'Activate the QR or refresh the order first.',
+    );
+  a.settings = { ...defaults, ...a.settings };
+  return saveCover(db, a, file);
+}
+
+async function saveCover(
+  db: PrismaService,
+  a: Context,
+  file: Express.Multer.File,
+) {
+  if (!file?.size || file.size > 5242880)
+    throw new BadRequestException('Choose a photo up to 5 MB.');
+  const { fileTypeFromBuffer } = await import('file-type');
+  const kind = await fileTypeFromBuffer(file.buffer).catch(() => null);
+  if (!kind || !['jpg', 'png', 'webp'].includes(kind.ext))
+    throw new BadRequestException('Choose a JPG, PNG or WebP.');
+  return add(
+    db,
+    a,
+    '',
+    '',
+    { type: kind.mime, ext: kind.ext, data: file.buffer },
+    true,
+  );
+}
+
+async function add(
+  db: PrismaService,
+  a: Context,
+  name: unknown,
+  wish: string,
+  file?: { type: string; ext: string; data: Buffer },
+  cover = false,
+) {
+  if (!cover && (a.role !== 'Album' || a.settings.paused))
+    throw new ForbiddenException('Uploads paused.');
+  const author =
+    a.settings.names === 'anonymous' || typeof name !== 'string'
+      ? ''
+      : name.trim();
+  if (
+    author.length > 60 ||
+    (!cover && !author && a.settings.names === 'required')
+  )
+    throw new BadRequestException('Check guest name.');
+  const size = file?.data.length || 0,
+    limits = packages[a.settings.plan];
+  const reserved =
+    await db.$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes+${size}::int,files=files+1 WHERE id=${a.id}::uuid AND active AND revision=${a.revision} AND bytes+${size}::int<=${limits.mb * 1048576} AND files<${limits.items}`;
+  if (!reserved)
+    throw new BadRequestException(
+      'Album changed, closed or full. Refresh or contact the couple.',
+    );
+  let locator: string | null = null;
+  try {
+    if (file) locator = await store(a, file.type, file.ext, file.data);
+    const status = cover
+      ? 'approved'
+      : a.settings.privacy === 'shared'
+        ? 'shared'
+        : 'pending';
+    const id = randomUUID();
+    await db.$transaction(async (tx) => {
+      if (cover) {
+        const updated =
+          await tx.$executeRaw`UPDATE "MemoryAlbum" SET settings=settings||${JSON.stringify({ cover: id })}::jsonb,revision=revision+1 WHERE id=${a.id}::uuid AND active AND revision=${a.revision} AND manager IS NOT DISTINCT FROM ${a.manager}`;
+        if (!updated) throw new Error('Refresh album');
+      }
+      await tx.$executeRaw`INSERT INTO "MemoryItem"(id,album,locator,mime,bytes,author,wish,status) VALUES(${id}::uuid,${a.id}::uuid,${locator},${file?.type ?? 'text/plain'},${size},${author},${wish},${status})`;
+    });
+  } catch {
+    if (locator) await mediaFile(a, locator, size, true).catch(() => undefined);
+    await db.$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes-${size}::int,files=files-1 WHERE id=${a.id}::uuid`;
+    throw new ServiceUnavailableException('Upload failed. Please retry.');
   }
+  return { ok: true };
 }
