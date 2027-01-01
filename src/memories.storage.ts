@@ -12,6 +12,11 @@ import {
   randomUUID,
 } from 'node:crypto';
 import { ServiceUnavailableException } from '@nestjs/common';
+import {createReadStream} from 'node:fs';
+import {pipeline} from 'node:stream/promises';
+import type {Response} from 'express';
+type Upload = Buffer | {path:string;length:number};
+function source(data:Upload){return Buffer.isBuffer(data)?data:createReadStream(data.path)}
 
 const env = process.env;
 export function bucket() {
@@ -133,7 +138,7 @@ export async function store(
   album: { id: string; storage: string; credential: string; folder: string },
   type: string,
   ext: string,
-  data: Buffer,
+  data: Upload,
 ) {
   const name = randomUUID() + '.' + ext;
   if (album.storage === 'r2') {
@@ -144,7 +149,8 @@ export async function store(
           Bucket,
           Key: 'memories/' + album.id + '/' + name,
           ContentType: type,
-          Body: data,
+          ContentLength:data.length,
+          Body: source(data),
         }),
       );
     } finally {
@@ -181,35 +187,22 @@ async function uploadDrive(
   token: string,
   name: string,
   type: string,
-  data: Buffer,
+  data: Upload,
 ): Promise<string> {
-  const boundary = randomUUID();
-  const body = Buffer.concat([
-    Buffer.from(
-      '--' +
-        boundary +
-        '\r\nContent-Type: application/json\r\n\r\n' +
-        JSON.stringify({ name, parents: [folder] }) +
-        '\r\n--' +
-        boundary +
-        '\r\nContent-Type: ' +
-        type +
-        '\r\n\r\n',
-    ),
-    data,
-    Buffer.from('\r\n--' + boundary + '--\r\n'),
-  ]);
-  const file = await google(
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,size',
-    {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + token,
-        'Content-Type': 'multipart/related; boundary=' + boundary,
-      },
-      body,
-    },
-  );
+  const session=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size',{
+    method:'POST',signal:AbortSignal.timeout(45000),
+    headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','X-Upload-Content-Type':type,'X-Upload-Content-Length':String(data.length)},
+    body:JSON.stringify({name,parents:[folder]})
+  });
+  const url=session.headers.get('location');
+  if(!session.ok || !url || new URL(url).origin!=='https://www.googleapis.com') throw new Error('Drive session failed');
+  const upload=await fetch(url,{
+    method:'PUT',redirect:'error',signal:AbortSignal.timeout(180000),
+    headers:{'Content-Type':type,'Content-Length':String(data.length)},
+    body:source(data),duplex:'half'
+  } as unknown as RequestInit);
+  if(!upload.ok)throw new Error('Drive upload failed');
+  const file=await upload.json();
   if (!file.id || Number(file.size) !== data.length)
     throw new Error('Incomplete file');
   return file.id;
@@ -220,6 +213,7 @@ export async function mediaFile(
   locator: string,
   bytes: number,
   remove = false,
+  output?: Response,
 ) {
   if (a.storage === 'r2') {
     if (!locator.startsWith('memories/' + a.id + '/'))
@@ -234,6 +228,10 @@ export async function mediaFile(
       const r = await client.send(new GetObjectCommand(input));
       if (!r.Body || r.ContentLength !== bytes)
         throw new Error('Changed object');
+      if(output){
+        await pipeline(r.Body.transformToWebStream() as unknown as AsyncIterable<Uint8Array>,output);
+        return;
+      }
       return Buffer.from(await r.Body.transformToByteArray());
     } finally {
       client.destroy();
@@ -260,9 +258,13 @@ export async function mediaFile(
   }
   const res = await fetch(url + '?alt=media', {
     headers,
-    signal: AbortSignal.timeout(45000),
+    signal: AbortSignal.timeout(180000),
   });
   if (!res.ok || Number(res.headers.get('content-length')) !== bytes)
     throw new Error('Download failed');
+  if(output && res.body){
+    await pipeline(res.body as unknown as AsyncIterable<Uint8Array>,output);
+    return;
+  }
   return Buffer.from(await res.arrayBuffer());
 }

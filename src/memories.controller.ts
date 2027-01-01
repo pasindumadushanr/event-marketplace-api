@@ -18,6 +18,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { settings, studioCover } from './memories.gallery';
+import { photoMB } from './memories.policy';
 import { defaults } from './memories.policy';
 import { randomBytes, createHash } from 'node:crypto';
 import type { Request, Response } from 'express';
@@ -83,10 +84,29 @@ export class AlbumController {
       })
       .send(data);
   }
+  @Get('story/:photo')
+  @Header('Cache-Control', noCache)
+  async storyPhoto(@Param('id', ParseUUIDPipe) id:string, @Param('photo', ParseUUIDPipe) photo:string, @Res() res:Response) {
+    const [item] = await this.db.$queryRaw<(Album & {locator:string;mime:string})[]>`
+      SELECT a.id,a.storage,a.folder,a.credential,i.locator,i.bytes,i.mime
+      FROM "MemoryAlbum" a JOIN "MemoryItem" i ON i.album=a.id
+      WHERE a.id=${id}::uuid AND i.id=${photo}::uuid AND i.status='hidden'
+      AND jsonb_exists(a.settings->'story',i.id::text) AND i.mime IN ('image/jpeg','image/png','image/webp')`;
+    if(!item?.locator) throw new NotFoundException();
+    const data=await mediaFile(item,item.locator,item.bytes);
+    if(!data) throw new NotFoundException();
+    res.set({'Cache-Control':noCache,'Content-Type':item.mime,'X-Content-Type-Options':'nosniff'}).send(data);
+  }
+  @Post('story')
+  @UseInterceptors(FileInterceptor('file',{limits:{fileSize:photoMB*1048576+1,files:1,fields:1,fieldSize:32}}))
+  async uploadStory(@Param('id', ParseUUIDPipe) id:string,@Body('revision') revision:string,@UploadedFile() file:Express.Multer.File){
+    await studioCover(this.db,id,revision,file,true);
+    return this.status(id);
+  }
   @Post('cover')
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: 5242880, files: 1, fields: 1, fieldSize: 32 },
+      limits: { fileSize: photoMB*1048576+1, files: 1, fields: 1, fieldSize: 32 },
     }),
   )
   async uploadCover(

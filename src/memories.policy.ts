@@ -1,9 +1,13 @@
 import { BadRequestException } from '@nestjs/common';
 
+export const photoMB = 15, videoMB = 100;
+export function acceptsSize(size: number, video: boolean, plan: keyof typeof packages='Starter') {
+  return size > 0 && size <= (video ? videoMB : packages[plan].file) * 1048576;
+}
 export const packages = {
-  Starter: { mb: 100, file: 5, items: 500 },
-  Plus: { mb: 500, file: 15, items: 1000 },
-  Premium: { mb: 1800, file: 30, items: 2000 },
+  Starter: { mb: 100, file: photoMB, video: videoMB, items: 500 },
+  Plus: { mb: 500, file: photoMB, video: videoMB, items: 1000 },
+  Premium: { mb: 1800, file: 30, video: videoMB, items: 2000 },
 };
 export const defaults = {
   privacy: 'private',
@@ -23,6 +27,8 @@ export const defaults = {
   closes: '',
   thanks: '',
   cover: '',
+  story: [] as string[],
+  storyLive: false,
   layout: 0,
   template: 'classic',
 };
@@ -46,9 +52,17 @@ export function configure(
   };
   const next = { ...current };
   for (const [k, v] of Object.entries(data)) {
+    if (k === 'story') {
+      if (!staff || !Array.isArray(v) || v.length > 15 ||
+          new Set(v).size !== v.length || v.some(id => !current.story.includes(id)))
+        throw new BadRequestException('Check pre-shoot photos.');
+      next.story = v;
+      continue;
+    }
     if (
       !Object.hasOwn(defaults, k) ||
       k === 'cover' ||
+      (k === 'storyLive' && !staff) ||
       (!staff && ['plan', 'branding', 'layout', 'template'].includes(k))
     )
       throw new BadRequestException('Unknown setting.');
@@ -69,6 +83,7 @@ export function configure(
   if (next.opens && next.closes && next.opens > next.closes)
     throw new BadRequestException('Check opening and closing dates.');
   if (next.privacy === 'private') next.slideshow = false;
+  if (!next.story.length) next.storyLive = false;
   return next;
 }
 export function open(s: Options, now = Date.now()) {

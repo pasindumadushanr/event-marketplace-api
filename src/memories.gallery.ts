@@ -2,6 +2,9 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Injectable,
+  ExecutionContext,
+  UseGuards,
   ForbiddenException,
   Get,
   Header,
@@ -18,6 +21,10 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { readFile, unlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Throttle } from '@nestjs/throttler';
 import * as bcrypt from 'bcrypt';
 import type { Response } from 'express';
@@ -25,6 +32,8 @@ import { PrismaService } from './prisma/prisma.service';
 import { mediaFile, store } from './memories.storage';
 import {
   configure,
+  acceptsSize,
+  videoMB,
   defaults,
   open,
   packages,
@@ -90,6 +99,25 @@ export async function settings(
 function digest(header: string) {
   return createHash('sha256').update(header.split(' ')[1]).digest('base64url');
 }
+// Check the album token before Multer writes large request bodies to disk.
+@Injectable()
+class UploadAccess {
+  constructor(private db: PrismaService) {}
+  async canActivate(ctx: ExecutionContext) {
+    const header = ctx.switchToHttp().getRequest().headers.authorization;
+    const match = /^(Album|Manager) ([\w-]{43})(?: \d{6})?$/.exec(header || '');
+    if (!match) throw new NotFoundException();
+    const manager = match[1] === 'Manager';
+    const [album] = await this.db.$queryRaw<{settings:Options}[]>`
+      SELECT settings FROM "MemoryAlbum" WHERE active AND
+      (${manager} AND manager=${manager ? digest(header) : ''} OR
+       NOT ${manager} AND token=${match[2]})`;
+    if(!album) throw new NotFoundException('Album is closed.');
+    if(!manager && (!open(album.settings) || album.settings.paused))
+      throw new ForbiddenException('Uploads paused.');
+    return true;
+  }
+}
 @Controller('memories')
 export class GalleryController {
   constructor(private db: PrismaService) {}
@@ -138,15 +166,14 @@ export class GalleryController {
       active,
       pin,
     } = ctx;
+    const { story, storyLive, ...other } = s;
     return {
       role,
       couple,
       date,
       message,
-      options:
-        role === 'Manager'
-          ? s
-          : { ...s, cover: role === 'Screen' ? '' : s.cover },
+      story: role === 'Album' && storyLive ? story : [],
+      options: { ...other, cover: role === 'Screen' ? '' : s.cover },
       limits: packages[s.plan],
       locked: !!pin,
       ...(role === 'Manager' && {
@@ -172,7 +199,7 @@ export class GalleryController {
       Item[]
     >`SELECT id,mime,status,author,wish,favorite,bytes FROM "MemoryItem" WHERE album=${a.id}::uuid AND status!='removed' ORDER BY created DESC`;
     return items
-      .filter((item) => visible(a.settings, a.role, item))
+      .filter((item) => !a.settings.story.includes(item.id) && visible(a.settings, a.role, item))
       .map(({ status, favorite, ...rest }) =>
         a.role === 'Manager' ? { ...rest, status, favorite } : rest,
       );
@@ -186,19 +213,22 @@ export class GalleryController {
     @Query('mode') mode: string,
     @Res() res: Response,
   ) {
-    const a = await this.context(h, mode !== 'cover');
+    const a = await this.context(h, mode !== 'cover' && mode !== 'story');
     const [item] = await this.db.$queryRaw<
       Item[]
     >`SELECT * FROM "MemoryItem" WHERE album=${a.id}::uuid AND id=${id}::uuid`;
     if (
       !item?.locator ||
       item.status === 'removed' ||
-      (mode === 'cover'
+      (mode === 'story'
+        ? a.role !== 'Album' || !a.settings.storyLive || !a.settings.story.includes(id) ||
+          item.status !== 'hidden' || !item.mime.startsWith('image/')
+        : a.settings.story.includes(id) || (mode === 'cover'
         ? a.settings.cover !== id ||
           item.status !== 'approved' ||
           !item.mime.startsWith('image/') ||
           a.role === 'Screen'
-        : !visible(a.settings, a.role, item))
+        : !visible(a.settings, a.role, item)))
     )
       throw new NotFoundException();
     if (
@@ -208,18 +238,18 @@ export class GalleryController {
     )
       throw new ForbiddenException();
     try {
-      const data = await mediaFile(a, item.locator, item.bytes);
-      if (!data) throw new Error();
-      res
-        .set({
+      res.set({
           'Cache-Control': noCache,
           'Content-Type': item.mime,
           'Content-Disposition': mode === 'download' ? 'attachment' : 'inline',
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': "default-src 'none'; sandbox",
-        })
-        .send(data);
+        });
+      await mediaFile(a,item.locator,item.bytes,false,res);
     } catch {
+      if(res.headersSent){ res.destroy(); return; }
+      res.removeHeader('Content-Disposition');
+      res.removeHeader('Content-Type');
       throw new ServiceUnavailableException('File unavailable.');
     }
   }
@@ -239,7 +269,7 @@ export class GalleryController {
       const [i] = await tx.$queryRaw<
         Item[]
       >`SELECT * FROM "MemoryItem" WHERE album=${a.id}::uuid AND id=${id}::uuid AND status!='removed'`;
-      if (!i) throw new NotFoundException();
+      if (!i || a.settings.story.includes(id)) throw new NotFoundException();
       if (action === 'cover' || action === 'uncover') {
         if (
           action === 'cover' &&
@@ -284,9 +314,11 @@ export class GalleryController {
     return add(this.db, a, body.name, body.wish.trim());
   }
   @Post()
+  @UseGuards(UploadAccess)
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: 30 * 1048576, files: 1, fields: 1, fieldSize: 512 },
+      dest: mkdtempSync(join(tmpdir(),'nakathata-media-')),
+      limits: { fileSize: videoMB * 1048576 + 1, files: 1, fields: 1, fieldSize: 512 },
     }),
   )
   async upload(
@@ -294,26 +326,24 @@ export class GalleryController {
     @UploadedFile() file: Express.Multer.File,
     @Body('name') name: string,
   ) {
-    const a = await this.context(h);
-    if (!file?.size || file.size > packages[a.settings.plan].file * 1048576)
-      throw new BadRequestException('Check file size.');
-    if (a.role === 'Manager') {
-      return saveCover(this.db, a, file);
+    if(!file?.path) throw new BadRequestException('Choose a file.');
+    try {
+      const a=await this.context(h);
+      if(a.role==='Manager'){
+        if(!acceptsSize(file.size,false))throw new BadRequestException('Check file size.');
+        file.buffer=await readFile(file.path);
+        return await saveCover(this.db,a,file);
+      }
+      const {fileTypeFromFile}=await import('file-type');
+      const kind=await fileTypeFromFile(file.path).catch(()=>null);
+      const video=kind?.ext==='mp4'||kind?.ext==='mov';
+      if(!kind || !(video ? a.settings.videos : a.settings.photos && ['jpg','png','webp'].includes(kind.ext)))
+        throw new BadRequestException('File type not enabled.');
+      if(!acceptsSize(file.size,video,a.settings.plan)) throw new BadRequestException('Check file size.');
+      return await add(this.db,a,name,'',{type:kind.mime,ext:kind.ext,data:{path:file.path,length:file.size}});
+    }finally{
+      await unlink(file.path).catch(()=>undefined);
     }
-    const { fileTypeFromBuffer } = await import('file-type');
-    const kind = await fileTypeFromBuffer(file.buffer).catch(() => null);
-    if (
-      !kind ||
-      !(kind.ext === 'mp4'
-        ? a.settings.videos
-        : a.settings.photos && ['jpg', 'png', 'webp'].includes(kind.ext))
-    )
-      throw new BadRequestException('File type not enabled.');
-    return add(this.db, a, name, '', {
-      type: kind.mime,
-      ext: kind.ext,
-      data: file.buffer,
-    });
   }
 }
 
@@ -322,6 +352,7 @@ export async function studioCover(
   id: string,
   revision: string,
   file: Express.Multer.File,
+  story = false,
 ) {
   const [a] = await db.$queryRaw<
     Context[]
@@ -331,16 +362,19 @@ export async function studioCover(
       'Activate the QR or refresh the order first.',
     );
   a.settings = { ...defaults, ...a.settings };
-  return saveCover(db, a, file);
+  if(story && (a.settings.storyLive || a.settings.story.length >= 15))
+    throw new BadRequestException('Hide the story first. Maximum 15 photos.');
+  return saveCover(db, a, file, story);
 }
 
 async function saveCover(
   db: PrismaService,
   a: Context,
   file: Express.Multer.File,
+  story = false,
 ) {
-  if (!file?.size || file.size > 5242880)
-    throw new BadRequestException('Choose a photo up to 5 MB.');
+  if (!file?.size || !acceptsSize(file.size,false))
+    throw new BadRequestException('Choose a photo up to 15 MB.');
   const { fileTypeFromBuffer } = await import('file-type');
   const kind = await fileTypeFromBuffer(file.buffer).catch(() => null);
   if (!kind || !['jpg', 'png', 'webp'].includes(kind.ext))
@@ -351,7 +385,7 @@ async function saveCover(
     '',
     '',
     { type: kind.mime, ext: kind.ext, data: file.buffer },
-    true,
+    story ? 'story' : true,
   );
 }
 
@@ -360,8 +394,8 @@ async function add(
   a: Context,
   name: unknown,
   wish: string,
-  file?: { type: string; ext: string; data: Buffer },
-  cover = false,
+  file?: { type: string; ext: string; data: Buffer | {path:string;length:number} },
+  cover: boolean | 'story' = false,
 ) {
   if (!cover && (a.role !== 'Album' || a.settings.paused))
     throw new ForbiddenException('Uploads paused.');
@@ -385,7 +419,7 @@ async function add(
   let locator: string | null = null;
   try {
     if (file) locator = await store(a, file.type, file.ext, file.data);
-    const status = cover
+    const status = cover === 'story' ? 'hidden' : cover
       ? 'approved'
       : a.settings.privacy === 'shared'
         ? 'shared'
@@ -394,7 +428,7 @@ async function add(
     await db.$transaction(async (tx) => {
       if (cover) {
         const updated =
-          await tx.$executeRaw`UPDATE "MemoryAlbum" SET settings=settings||${JSON.stringify({ cover: id })}::jsonb,revision=revision+1 WHERE id=${a.id}::uuid AND active AND revision=${a.revision} AND manager IS NOT DISTINCT FROM ${a.manager}`;
+          await tx.$executeRaw`UPDATE "MemoryAlbum" SET settings=settings||${JSON.stringify(cover === 'story' ? { story:[...a.settings.story,id] } : {cover:id})}::jsonb,revision=revision+1 WHERE id=${a.id}::uuid AND active AND revision=${a.revision} AND manager IS NOT DISTINCT FROM ${a.manager}`;
         if (!updated) throw new Error('Refresh album');
       }
       await tx.$executeRaw`INSERT INTO "MemoryItem"(id,album,locator,mime,bytes,author,wish,status) VALUES(${id}::uuid,${a.id}::uuid,${locator},${file?.type ?? 'text/plain'},${size},${author},${wish},${status})`;

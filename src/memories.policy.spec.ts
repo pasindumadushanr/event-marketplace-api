@@ -1,5 +1,25 @@
-import { configure, defaults, open, visible } from './memories.policy';
+import { acceptsSize, configure, defaults, open, visible } from './memories.policy';
+it('accepts exactly 15 MB photos and 100 MB videos but not an extra byte',()=>{
+  expect(acceptsSize(30*1048576,false,'Premium')).toBe(true);
+  for(const video of [false,true]){
+    const bytes=(video?100:15)*1048576;
+    expect(acceptsSize(0,video)).toBe(false);
+    expect(acceptsSize(bytes,video)).toBe(true);
+    expect(acceptsSize(bytes+1,video)).toBe(false);
+  }
+});
 describe('Memory privacy', () => {
+  it('only lets staff publish or reorder photos already in this story', () => {
+    const current = {...defaults,story:['a','b']};
+    for(const change of [{story:['a']},{storyLive:true}])
+      expect(()=>configure(current,change,false)).toThrow();
+    for(const story of [['a','a'],['guest'],[null],{}])
+      expect(()=>configure(current,{story},true)).toThrow();
+    const live=configure(current,{story:['b','a'],storyLive:true},true);
+    expect(live.story).toEqual(['b','a']);
+    expect(live.storyLive).toBe(true);
+    expect(configure(live,{story:[]},true).storyLive).toBe(false);
+  });
   it('allows only staff to set supported QR print formats', () => {
     for (let layout = 0; layout <= 7; layout++) {
       expect(configure(defaults, { layout }, true).layout).toBe(layout);
