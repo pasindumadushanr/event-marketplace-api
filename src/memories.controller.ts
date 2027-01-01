@@ -11,17 +11,25 @@ import {
   Res,
   Req,
   Body,
-  NotFoundException,
   BadRequestException,
+  NotFoundException,
+  UseInterceptors,
+  UploadedFile,
 } from '@nestjs/common';
-import { settings } from './memories.gallery';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { settings, studioCover } from './memories.gallery';
 import { defaults } from './memories.policy';
 import { randomBytes, createHash } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { DesignAccess } from './design-studio.controller';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { PrismaService } from './prisma/prisma.service';
-import { checkBucket, connect, driveConfig } from './memories.storage';
+import {
+  checkBucket,
+  connect,
+  driveConfig,
+  mediaFile,
+} from './memories.storage';
 
 type Album = {
   id: string;
@@ -55,6 +63,39 @@ export class AlbumController {
           folder: a.storage === 'r2' ? 'memories/' + id + '/' : a.folder,
         }
       : {};
+  }
+  @Get('cover')
+  async preview(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
+    const [cover] = await this.db.$queryRaw<
+      (Album & { locator: string; mime: string })[]
+    >`
+      SELECT a.id,a.storage,a.folder,a.credential,i.locator,i.bytes,i.mime
+      FROM "MemoryAlbum" a JOIN "MemoryItem" i ON i.album=a.id AND i.id::text=a.settings->>'cover'
+      WHERE a.id=${id}::uuid AND i.status='approved' AND i.mime IN ('image/jpeg','image/png','image/webp')`;
+    if (!cover?.locator) throw new NotFoundException();
+    const data = await mediaFile(cover, cover.locator, cover.bytes);
+    if (!data) throw new NotFoundException();
+    res
+      .set({
+        'Cache-Control': noCache,
+        'Content-Type': cover.mime,
+        'X-Content-Type-Options': 'nosniff',
+      })
+      .send(data);
+  }
+  @Post('cover')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 5242880, files: 1, fields: 1, fieldSize: 32 },
+    }),
+  )
+  async uploadCover(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body('revision') revision: string,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    await studioCover(this.db, id, revision, file);
+    return this.status(id);
   }
   @Post(':action')
   @Header('Cache-Control', noCache)
