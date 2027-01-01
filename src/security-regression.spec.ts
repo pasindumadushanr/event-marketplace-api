@@ -199,19 +199,34 @@ describe('Vendor editing and approval', () => {
     });
     expect(db.business.update).not.toHaveBeenCalled();
   });
-  it('requires verified email and complete profile details', async () => {
+  it('requires verified email but permits an approved basic profile', async () => {
+    const updatedAt = new Date('2026-12-01T00:00:00Z');
     db.business.findFirst.mockResolvedValue({
       id: 'b',
       vendorStatus: 'APPROVED',
+      updatedAt,
     });
     db.user.findUnique.mockResolvedValue({ emailVerified: false });
     await expect(service.publishMyBusiness('v')).rejects.toMatchObject({
       status: 403,
     });
+    expect(db.business.update).not.toHaveBeenCalled();
     db.user.findUnique.mockResolvedValue({ emailVerified: true });
-    await expect(service.publishMyBusiness('v')).rejects.toMatchObject({
-      status: 400,
+    db.business.update.mockResolvedValue({ id: 'b', status: 'ACTIVE' });
+    await expect(service.publishMyBusiness('v')).resolves.toMatchObject({ status: 'ACTIVE' });
+    expect(db.business.update).toHaveBeenCalledWith({
+      where: { id: 'b', vendorStatus: 'APPROVED', updatedAt },
+      data: { status: 'ACTIVE' },
     });
+  });
+  it('blocks publication when the approved profile has since changed', async () => {
+    db.user.findUnique.mockResolvedValue({ emailVerified: true });
+    db.business.findFirst.mockResolvedValue({
+      id: 'b', vendorStatus: 'APPROVED',
+      profileSettings: { profileReviewDigest: 'previous-review' },
+    });
+    await expect(service.publishMyBusiness('v')).rejects.toMatchObject({ status: 409 });
+    expect(db.business.update).not.toHaveBeenCalled();
   });
 });
 
