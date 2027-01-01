@@ -17,6 +17,7 @@ import {
   UploadedFile,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { drivePage } from './memories.drive-page';
 import { settings, studioCover } from './memories.gallery';
 import { photoMB } from './memories.policy';
 import { defaults } from './memories.policy';
@@ -25,8 +26,10 @@ import type { Request, Response } from 'express';
 import { DesignAccess } from './design-studio.controller';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { PrismaService } from './prisma/prisma.service';
+import { albumBytes } from './memories.gallery';
 import {
   checkBucket,
+  driveFreeBytes,
   connect,
   driveConfig,
   mediaFile,
@@ -55,15 +58,17 @@ export class AlbumController {
   async status(@Param('id', ParseUUIDPipe) id: string) {
     const [a] = await this.db.$queryRaw<
       Album[]
-    >`SELECT id,storage,token,active,files,bytes,folder,settings,revision,(pin IS NOT NULL) AS locked FROM "MemoryAlbum" WHERE id=${id}::uuid`;
-    return a
-      ? {
-          ...a,
+    >`SELECT id,storage,token,active,files,bytes,folder,credential,settings,revision,(pin IS NOT NULL) AS locked FROM "MemoryAlbum" WHERE id=${id}::uuid`;
+    if (!a) return {};
+    const { credential, ...safe } = a;
+    return {
+          ...safe,
+          bytes: await albumBytes(this.db, a),
+          driveFreeBytes: await driveFreeBytes({ ...safe, credential }),
           settings: { ...defaults, ...a.settings },
           token: a.active ? a.token : undefined,
           folder: a.storage === 'r2' ? 'memories/' + id + '/' : a.folder,
-        }
-      : {};
+        };
   }
   @Get('cover')
   async preview(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
@@ -196,13 +201,7 @@ export class GuestController {
   )
   @Header('Content-Type', 'text/html; charset=utf-8')
   confirm() {
-    return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-      <title>Nakathata Memories</title>
-      <main style="max-width:28rem;margin:12vh auto;padding:2rem;font:18px/1.6 system-ui;color:#543429">
-      <h1>Nakathata Memories</h1>
-      <p>Connect your Google Drive so we can save wedding uploads in a new folder.
-      These files use your Drive storage. Guests cannot browse your Drive.</p>
-      <form method="post"><button style="padding:1rem;background:#803d52;color:white;border:0;border-radius:12px;font-size:1rem">Continue to Google</button></form></main>`;
+    return drivePage('connect');
   }
   @Post('connect')
   async start(@Query('key') key: string, @Res() res: Response) {
@@ -233,7 +232,7 @@ export class GuestController {
             state,
             response_type: 'code',
             scope: 'https://www.googleapis.com/auth/drive.file',
-            prompt: 'consent',
+            prompt: 'select_account consent',
             access_type: 'offline',
             code_challenge: hash(verifier),
             code_challenge_method: 'S256',

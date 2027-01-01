@@ -29,7 +29,7 @@ import { Throttle } from '@nestjs/throttler';
 import * as bcrypt from 'bcrypt';
 import type { Response } from 'express';
 import { PrismaService } from './prisma/prisma.service';
-import { mediaFile, store } from './memories.storage';
+import { DriveFull, driveFreeBytes, mediaFile, store } from './memories.storage';
 import {
   configure,
   acceptsSize,
@@ -71,6 +71,16 @@ type Item = {
   locator: string;
 };
 const noCache = 'private, no-store';
+
+// Only R2 needs an atomic byte counter to reserve its package allowance.
+// PostgreSQL SUM(integer) is bigint. Count indexed Drive files on dashboard reads only.
+export async function albumBytes(db: PrismaService, a: Pick<Context, 'storage' | 'bytes' | 'id'>) {
+  if (a.storage !== 'drive') return Number(a.bytes);
+  const [row] = await db.$queryRaw<{bytes: bigint}[]>`
+    SELECT COALESCE(SUM(bytes),0) AS bytes FROM "MemoryItem"
+    WHERE album=${a.id}::uuid AND status!='removed'`;
+  return Number(row.bytes);
+}
 
 export async function settings(
   db: PrismaService,
@@ -162,7 +172,6 @@ export class GalleryController {
       message,
       settings: s,
       files,
-      bytes,
       active,
       pin,
     } = ctx;
@@ -174,11 +183,14 @@ export class GalleryController {
       message,
       story: role === 'Album' && storyLive ? story : [],
       options: { ...other, cover: role === 'Screen' ? '' : s.cover },
-      limits: packages[s.plan],
+      limits: ctx.storage === 'drive'
+        ? { ...packages[s.plan], mb: null, items: null }
+        : packages[s.plan],
       locked: !!pin,
       ...(role === 'Manager' && {
         files,
-        bytes,
+        bytes: await albumBytes(this.db, ctx),
+        driveFreeBytes: await driveFreeBytes(ctx),
         active,
         revision: ctx.revision,
         guest: ctx.token,
@@ -219,6 +231,7 @@ export class GalleryController {
     >`SELECT * FROM "MemoryItem" WHERE album=${a.id}::uuid AND id=${id}::uuid`;
     if (
       !item?.locator ||
+      item.mime === 'text/plain' ||
       item.status === 'removed' ||
       (mode === 'story'
         ? a.role !== 'Album' || !a.settings.storyLive || !a.settings.story.includes(id) ||
@@ -291,7 +304,7 @@ export class GalleryController {
         if (item.locator) await mediaFile(a, item.locator, item.bytes, true);
         await this.db.$transaction(async (tx) => {
           await tx.$executeRaw`UPDATE "MemoryItem" SET author='',wish='',locator=null WHERE id=${id}::uuid`;
-          await tx.$executeRaw`UPDATE "MemoryAlbum" SET files=files-1,bytes=bytes-${item.bytes}::int WHERE id=${a.id}::uuid`;
+          await tx.$executeRaw`UPDATE "MemoryAlbum" SET files=files-1,bytes=bytes-${a.storage === 'drive' ? 0 : item.bytes}::int WHERE id=${a.id}::uuid`;
         });
       } catch {
         throw new ServiceUnavailableException(
@@ -408,17 +421,30 @@ async function add(
     (!cover && !author && a.settings.names === 'required')
   )
     throw new BadRequestException('Check guest name.');
-  const size = file?.data.length || 0,
+  // Keep the inline wish for the gallery; archive a readable copy for Drive owners.
+  const archive = !file && wish && a.storage === 'drive'
+    ? Buffer.from(`Wedding wish\nFrom: ${author || 'Guest'}\n\n${wish}\n`, 'utf8')
+    : undefined;
+  const size = file?.data.length ?? archive?.length ?? 0,
     limits = packages[a.settings.plan];
+  const reservation = a.storage === 'drive' ? 0 : size;
   const reserved =
-    await db.$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes+${size}::int,files=files+1 WHERE id=${a.id}::uuid AND active AND revision=${a.revision} AND bytes+${size}::int<=${limits.mb * 1048576} AND files<${limits.items}`;
+    await db.$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes+${reservation}::int,files=files+1
+      WHERE id=${a.id}::uuid AND active AND revision=${a.revision}
+      AND (storage='drive' OR (bytes+${reservation}::int<=${limits.mb * 1048576} AND files<${limits.items}))`;
   if (!reserved)
     throw new BadRequestException(
       'Album changed, closed or full. Refresh or contact the couple.',
     );
   let locator: string | null = null;
   try {
-    if (file) locator = await store(a, file.type, file.ext, file.data);
+    if (file) {
+      const label = cover === 'story' ? 'Pre-shoot' : cover ? 'Cover'
+        : file.type.startsWith('video/') ? 'Guest video' : 'Guest photo';
+      locator = await store(a, file.type, file.ext, file.data, label);
+    } else if (archive) {
+      locator = await store(a, 'text/plain', 'txt', archive, 'Wedding wish');
+    }
     const status = cover === 'story' ? 'hidden' : cover
       ? 'approved'
       : a.settings.privacy === 'shared'
@@ -433,9 +459,10 @@ async function add(
       }
       await tx.$executeRaw`INSERT INTO "MemoryItem"(id,album,locator,mime,bytes,author,wish,status) VALUES(${id}::uuid,${a.id}::uuid,${locator},${file?.type ?? 'text/plain'},${size},${author},${wish},${status})`;
     });
-  } catch {
+  } catch (error) {
     if (locator) await mediaFile(a, locator, size, true).catch(() => undefined);
-    await db.$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes-${size}::int,files=files-1 WHERE id=${a.id}::uuid`;
+    await db.$executeRaw`UPDATE "MemoryAlbum" SET bytes=bytes-${reservation}::int,files=files-1 WHERE id=${a.id}::uuid`;
+    if (error instanceof DriveFull) throw new BadRequestException('Not enough album space.');
     throw new ServiceUnavailableException('Upload failed. Please retry.');
   }
   return { ok: true };

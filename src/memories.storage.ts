@@ -87,7 +87,7 @@ export function driveConfig() {
 async function google(url: string, options: RequestInit) {
   const r = await fetch(url, {
     ...options,
-    signal: AbortSignal.timeout(45000),
+    signal: options.signal ?? AbortSignal.timeout(45000),
   });
   if (!r.ok) throw new Error('Drive unavailable');
   return r.json();
@@ -139,6 +139,7 @@ export async function store(
   type: string,
   ext: string,
   data: Upload,
+  label?: 'Pre-shoot' | 'Cover' | 'Guest video' | 'Guest photo' | 'Wedding wish',
 ) {
   const name = randomUUID() + '.' + ext;
   if (album.storage === 'r2') {
@@ -159,7 +160,8 @@ export async function store(
     return 'memories/' + album.id + '/' + name;
   }
   const auth = await driveAuth(album);
-  return uploadDrive(album.folder, auth.access_token, name, type, data);
+  const driveName = label ? `${label} - ${name}` : name;
+  return uploadDrive(album.folder, auth.access_token, driveName, type, data);
 }
 type Source = {
   id: string;
@@ -182,6 +184,32 @@ async function driveAuth(album: Source) {
   ]).toString();
   return exchange({ refresh_token, grant_type: 'refresh_token' });
 }
+export class DriveFull extends Error {}
+
+export async function driveFreeBytes(a: Source): Promise<number | null> {
+  if (a.storage !== 'drive' || !a.folder) return null;
+  try {
+    const auth = await driveAuth(a);
+    const { storageQuota: q } = await google(
+      'https://www.googleapis.com/drive/v3/about?fields=storageQuota(limit,usage)',
+      { headers: { Authorization: 'Bearer ' + auth.access_token }, signal: AbortSignal.timeout(5000) },
+    );
+    if (!/^\d+$/.test(q?.limit) || !/^\d+$/.test(q?.usage)) return null;
+    return Math.max(0, Number(BigInt(q.limit) - BigInt(q.usage)));
+  } catch {
+    return null;
+  }
+}
+
+// Drive, not a stale quota snapshot, decides which concurrent writes fit.
+async function checkDriveWrite(response: globalThis.Response) {
+  if (response.ok) return;
+  const body = await response.json().catch(() => null);
+  if (body?.error?.errors?.some((e: {reason:string}) => e.reason === 'storageQuotaExceeded'))
+    throw new DriveFull();
+  throw new Error('Drive upload failed');
+}
+
 async function uploadDrive(
   folder: string,
   token: string,
@@ -194,6 +222,7 @@ async function uploadDrive(
     headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','X-Upload-Content-Type':type,'X-Upload-Content-Length':String(data.length)},
     body:JSON.stringify({name,parents:[folder]})
   });
+  await checkDriveWrite(session);
   const url=session.headers.get('location');
   if(!session.ok || !url || new URL(url).origin!=='https://www.googleapis.com') throw new Error('Drive session failed');
   const upload=await fetch(url,{
@@ -201,7 +230,7 @@ async function uploadDrive(
     headers:{'Content-Type':type,'Content-Length':String(data.length)},
     body:source(data),duplex:'half'
   } as unknown as RequestInit);
-  if(!upload.ok)throw new Error('Drive upload failed');
+  await checkDriveWrite(upload);
   const file=await upload.json();
   if (!file.id || Number(file.size) !== data.length)
     throw new Error('Incomplete file');
