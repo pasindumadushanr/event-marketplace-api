@@ -1,5 +1,18 @@
-import { frontendUrl } from './frontend-url';
+import { frontendUrl, isDriveConsentPost } from './frontend-url';
 import { EmailTemplates } from './email/email.templates';
+describe('API-hosted Drive consent', () => {
+  const api = 'https://api.example.com';
+  const path = '/memories/connect';
+  it('accepts only the configured HTTPS origin on the form POST', () => {
+    expect(isDriveConsentPost('POST', path, api, api)).toBe(true);
+    expect(isDriveConsentPost('GET', path, api, api)).toBe(false);
+    expect(isDriveConsentPost('POST', '/admin', api, api)).toBe(false);
+    expect(isDriveConsentPost('POST', path, api, undefined)).toBe(false);
+    expect(isDriveConsentPost('POST', path, api + '.example.org', api)).toBe(false);
+    for (const value of ['null', 'http://api.example.com', api + '/path', '*'])
+      expect(isDriveConsentPost('POST', path, value, value)).toBe(false);
+  });
+});
 describe('Official frontend domain', () => {
   const original = process.env.FRONTEND_URL;
   afterEach(() => {

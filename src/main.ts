@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import type { Request } from 'express';
+import { isDriveConsentPost } from './frontend-url';
 import { NestFactory, Reflector } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { ValidationPipe, ClassSerializerInterceptor } from '@nestjs/common';
@@ -43,11 +45,12 @@ async function bootstrap() {
     process.env.FRONTEND_URL,
   ].filter(Boolean) as string[];
 
-  app.enableCors({
+  app.enableCors((req: Request, done) => done(null, {
     origin: (origin, callback) => {
       if (
         !origin ||
         allowedOrigins.includes(origin) ||
+        isDriveConsentPost(req.method, req.path, origin, process.env.MEM_API_ORIGIN) ||
         process.env.NODE_ENV !== 'production'
       ) {
         callback(null, true);
@@ -58,7 +61,7 @@ async function bootstrap() {
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Recaptcha-Token'],
-  });
+  }));
 
   app.useGlobalPipes(
     new ValidationPipe({
