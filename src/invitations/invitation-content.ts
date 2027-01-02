@@ -2,7 +2,8 @@ import { BadRequestException } from '@nestjs/common';
 import { whatsappNumber } from '../vendor-business/public-contact';
 import { r2ObjectKey } from '../common/providers/r2-config';
 
-export function invitationContent(input: any, publish = false, birthday = false, classic = false) {
+export function invitationContent(input: any, publish = false, birthday = false, classic = false, roseGold = false, sage = false) {
+  const photoOptional = classic || roseGold || sage;
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new BadRequestException('Enter invitation details');
   const limits = {
@@ -17,6 +18,7 @@ export function invitationContent(input: any, publish = false, birthday = false,
     couplePhoto: 2048,
     mapUrl: 2048,
     ...(birthday ? { birthdayNameSi: 80, birthdayMessageSi: 1000 } : {}),
+    ...(sage ? { dressCode: 300, ceremonyLabel: 80, receptionAt: 5, dinnerAt: 5 } : {}),
     ...(classic ? { familyOne: 160, familyTwo: 160, weddingVerse: 400 } : {}),
   };
   if (
@@ -79,7 +81,13 @@ export function invitationContent(input: any, publish = false, birthday = false,
       throw new BadRequestException('Add the recipient’s name and a birthday message in English and Sinhala before sharing');
     return result;
   }
-  if (classic) result.music = false;
+  if (sage) {
+    for (const key of ['receptionAt', 'dinnerAt']) {
+      if (result[key] && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(result[key]))
+        throw new BadRequestException('Enter a valid reception or dinner time (Sri Lanka)');
+    }
+  }
+  if (photoOptional) result.music = false;
   if (result.rsvpPhone) {
     result.rsvpPhone = whatsappNumber(result.rsvpPhone);
     if (!result.rsvpPhone)
@@ -133,11 +141,11 @@ export function invitationContent(input: any, publish = false, birthday = false,
       'address',
       'mapUrl',
       'rsvpPhone',
-      ...(classic ? [] : ['couplePhoto']),
+      ...(photoOptional ? [] : ['couplePhoto']),
     ].some((k) => !result[k])
   )
     throw new BadRequestException(
-      classic
+      photoOptional
         ? 'Complete names, welcome, date/time, venue, address, map and RSVP number before publishing'
         : 'Complete names, welcome, date/time, venue, address, map, photo and RSVP number before publishing',
     );

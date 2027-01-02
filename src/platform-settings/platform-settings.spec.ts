@@ -24,7 +24,11 @@ describe('Connected platform settings', () => {
     for (const prelaunchBanner of ['enabled', 'disabled'])
       expect(validateSetting('general', { ...defaultGeneral, prelaunchBanner }).prelaunchBanner).toBe(prelaunchBanner);
     expect(() => validateSetting('general', { ...defaultGeneral, prelaunchBanner: 'invalid' })).toThrow('Choose enabled or disabled for pre-launch banner');
-    const { homepageVersion: _version, prelaunchBanner: _banner, ...legacy } = defaultGeneral;
+    for (const launchTheme of ['gold', 'pink'])
+      expect(validateSetting('general', { ...defaultGeneral, launchTheme }).launchTheme).toBe(launchTheme);
+    expect(() => validateSetting('general', { ...defaultGeneral, launchTheme: 'blue' })).toThrow('Choose Gold or Pink');
+    const { homepageVersion: _version, prelaunchBanner: _banner, launchTheme: _theme, ...legacy } = defaultGeneral;
+    expect(validateSetting('general', legacy).launchTheme).toBe('gold');
     expect(validateSetting('general', legacy).homepageVersion).toBe('v2');
     expect(validateSetting('general', legacy).prelaunchBanner).toBe('enabled');
   });

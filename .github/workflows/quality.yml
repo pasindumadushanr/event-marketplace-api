@@ -1,7 +1,7 @@
 name: Backend checks
 on:
   push:
-    branches: [main, release/studio-cover-20270101, ci/lightsail-phase5]
+    branches: [main, ci/integrate-main-memories, ci/lightsail-phase5]
   pull_request:
 permissions:
   contents: read
@@ -21,9 +21,18 @@ jobs:
       - run: npm run test:critical
       - run: npx --no-install jest --runInBand memories
 
+  docker-check:
+    if: github.ref != 'refs/heads/main' || vars.LIGHTSAIL_ENABLED != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build --pull .
+
   image:
     needs: checks
-    if: github.event_name == 'push' && github.ref == 'refs/heads/release/studio-cover-20270101' && vars.LIGHTSAIL_ENABLED == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.LIGHTSAIL_ENABLED == 'true'
     runs-on: ubuntu-latest
     concurrency:
       group: lightsail-production

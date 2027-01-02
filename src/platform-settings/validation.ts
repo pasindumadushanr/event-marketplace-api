@@ -9,6 +9,7 @@ export const defaultGeneral = {
   currency: 'LKR',
   homepageVersion: 'v2',
   prelaunchBanner: 'enabled',
+  launchTheme: 'gold',
 };
 export const defaultSeo = {
   metaTitle: 'Nakathata.lk | Wedding Venues & Event Services in Sri Lanka',
@@ -55,6 +56,8 @@ export function validateSetting(key: string, value: any) {
       result.homepageVersion = 'v2';
     if (value.prelaunchBanner === undefined)
       result.prelaunchBanner = 'enabled';
+    if (value.launchTheme === undefined)
+      result.launchTheme = defaultGeneral.launchTheme;
   }
   if (Object.keys(result).length !== fields[key].length)
     throw new BadRequestException(
@@ -69,6 +72,8 @@ export function validateSetting(key: string, value: any) {
       throw new BadRequestException(`Invalid ${name}`);
   }
   if (key === 'general') {
+    if (!['gold', 'pink'].includes(result.launchTheme))
+      throw new BadRequestException('Choose Gold or Pink');
     if (!['v1', 'v2'].includes(result.homepageVersion))
       throw new BadRequestException('Choose Home V1 or Home V2');
     if (!['enabled', 'disabled'].includes(result.prelaunchBanner))

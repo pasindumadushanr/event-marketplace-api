@@ -1,8 +1,8 @@
 # Lightsail release gates
 
-The ci/lightsail-phase5 branches run checks only. Review the API changes against
-release/studio-cover-20270101 (not the older main) and the web changes against
-main. Verify the deployed revisions before merging: the existing hosts may deploy
+The ci/* branches cannot publish production images. Review the integrated API
+and web changes against their respective main branches. Only main can publish.
+Verify the deployed revisions before merging: the existing hosts may deploy
 immediately on merge. Never turn on both daily backup jobs at once.
 
 1. Keep LIGHTSAIL_ENABLED unset initially. Confirm the two GHCR packages
