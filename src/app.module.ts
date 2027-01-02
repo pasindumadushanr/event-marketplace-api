@@ -36,6 +36,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { PackageTemplatesModule } from './package-templates/package-templates.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { guestThrottle } from './memories.traffic';
 import { APP_GUARD } from '@nestjs/core';
 import { HealthController } from './health/health.controller';
 import { AdminActivityController } from './admin-activity/admin-activity.controller';
@@ -57,6 +58,7 @@ import { RdsBackupService } from './rds-backup.service';
         ttl: 60000,
         limit: 100,
       },
+      guestThrottle,
     ]),
     PrismaModule,
     WhatsAppSupportModule,

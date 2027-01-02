@@ -20,6 +20,10 @@ async function bootstrap() {
   }
 
   const app = await NestFactory.create(AppModule, { rawBody: true });
+  // Only the Lightsail host gateway; nginx overwrites X-Forwarded-For.
+  // Never trust arbitrary chains or change the Render fallback.
+  if (process.env.MEM_API_ORIGIN?.replace(/\/$/, '') === 'https://api.nakathata.lk')
+    app.getHttpAdapter().getInstance().set('trust proxy', '172.17.0.1/32');
   app.enableShutdownHooks();
   app.useGlobalFilters(new ApiErrorFilter());
   if (
@@ -59,6 +63,7 @@ async function bootstrap() {
       }
     },
     credentials: true,
+    exposedHeaders: ['Retry-After', 'Retry-After-guest'],
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Recaptcha-Token'],
   }));

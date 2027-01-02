@@ -26,6 +26,7 @@ import { readFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Throttle } from '@nestjs/throttler';
+import { GuestRate, startSession, UploadCapacity } from './memories.traffic';
 import * as bcrypt from 'bcrypt';
 import type { Response } from 'express';
 import { PrismaService } from './prisma/prisma.service';
@@ -162,9 +163,11 @@ export class GalleryController {
     return a;
   }
   @Get()
+  @Throttle({ default: { limit: 600, ttl: 60000 } })
   @Header('Cache-Control', noCache)
-  async info(@Headers('authorization') h: string) {
+  async info(@Headers('authorization') h: string, @Res({ passthrough: true }) res?: Response) {
     const ctx = await this.context(h);
+    if (res) startSession(res);
     const {
       role,
       couple,
@@ -204,6 +207,7 @@ export class GalleryController {
     return settings(this.db, a.id, body, false, digest(h));
   }
   @Get('gallery')
+  @GuestRate(1200, 100)
   @Header('Cache-Control', noCache)
   async list(@Headers('authorization') h: string) {
     const a = await this.context(h, true);
@@ -218,7 +222,7 @@ export class GalleryController {
   }
 
   @Get('file/:id')
-  @Throttle({ default: { limit: 300, ttl: 60000 } })
+  @GuestRate(6000, 300)
   async file(
     @Headers('authorization') h: string,
     @Param('id', ParseUUIDPipe) id: string,
@@ -315,6 +319,7 @@ export class GalleryController {
     return { ok: true };
   }
   @Post('wish')
+  @GuestRate(300, 5)
   async wish(@Headers('authorization') h: string, @Body() body: any) {
     const a = await this.context(h);
     if (
@@ -327,8 +332,10 @@ export class GalleryController {
     return add(this.db, a, body.name, body.wish.trim());
   }
   @Post()
+  @GuestRate(600, 30)
   @UseGuards(UploadAccess)
   @UseInterceptors(
+    UploadCapacity,
     FileInterceptor('file', {
       dest: mkdtempSync(join(tmpdir(),'nakathata-media-')),
       limits: { fileSize: videoMB * 1048576 + 1, files: 1, fields: 1, fieldSize: 512 },
